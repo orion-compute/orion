@@ -1,0 +1,48 @@
+{
+  "name": "orion-compute",
+  "version": "0.1.0",
+  "description": "Per-second compute for agents: run any command locally or in an ORION sandbox, pay for the seconds it ran, get a signed receipt.",
+  "homepage": "https://orion.example",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/orion-compute/orion.git"
+  },
+  "bugs": {
+    "url": "https://github.com/orion-compute/orion/issues"
+  },
+  "type": "module",
+  "bin": {
+    "orion": "bin/orion.js",
+    "orion-compute": "bin/orion.js"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.js"
+  },
+  "keywords": [
+    "agents",
+    "compute",
+    "sandbox",
+    "metering",
+    "receipts",
+    "ed25519",
+    "usdg",
+    "robinhood-chain",
+    "cli",
+    "mcp",
+    "mcp-server"
+  ],
+  "author": "Orion",
+  "license": "MIT"
+}

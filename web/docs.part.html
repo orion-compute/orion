@@ -1,0 +1,75 @@
+<section class="dsec" id="d-quick" data-t="Quickstart"><h3>Quickstart</h3>
+   <ol class="dsteps">
+    <li><b>Try it without installing.</b> Open <a href="#play">/play</a> and run a preset. New accounts get free trial seconds, and you get a signed receipt at the end.</li>
+    <li><b>Run from your terminal.</b>
+     <pre><button class="cp" data-copy="npx orion-compute run --cloud -- echo hello"><svg class="i"><use href="#i-copy"/></svg>Copy</button><span class="k">$</span> npx orion-compute run --cloud -- echo hello</pre></li>
+    <li><b>Fund your account.</b> <code>npx orion-compute account --cloud</code> prints your account id. Deposit USDG for it in the <a href="#console">console</a> (Robinhood Chain). You can refund the unused balance yourself.</li>
+    <li><b>Check any receipt.</b> Paste it into <a href="#scan">/scan</a> or run <code>npx orion-compute verify &lt;session id&gt;</code>.</li>
+   </ol>
+  </section>
+
+  <section class="dsec" id="d-cli" data-t="CLI"><h3>CLI</h3><p>One package, no dependencies. Your account is an ed25519 key in <code>~/.orion</code>; there are no API keys.</p>
+   <div class="scroll"><table class="dt stack"><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody>
+    <tr><td><code>run --cloud [--budget 0.24] [--worker shell|python|node] -- &lt;cmd&gt;</code></td><td>Runs the command in a fresh sealed sandbox, streams its output, prints the signed receipt.</td></tr>
+    <tr><td><code>schedule --every 5 [--until ISO] [--budget 0.004] [--cap 1] -- &lt;cmd&gt;</code></td><td>Runs the command on the node every N minutes (or until a time). Each run is its own receipted session.</td></tr>
+    <tr><td><code>schedules</code> · <code>schedule pause|resume|delete &lt;id&gt;</code></td><td>Your schedules: state, runs and spend today, next run, stop reason.</td></tr>
+    <tr><td><code>account --cloud</code></td><td>Account id, vault balance, free seconds, recent sessions, how to fund.</td></tr>
+    <tr><td><code>verify &lt;file | session id&gt;</code></td><td>Checks the receipt signature. Exits non-zero if it fails.</td></tr>
+    <tr><td><code>run -- &lt;cmd&gt;</code></td><td>Local mode: meters a command on your own machine and signs a local receipt. No money moves.</td></tr>
+   </tbody></table></div>
+  </section>
+
+  <section class="dsec" id="d-mcp" data-t="MCP server"><h3>MCP server</h3><p>Give any MCP client (Claude Code, Claude Desktop, Cursor) a sealed computer. <code>--max-budget</code> caps what one call may spend.</p>
+   <pre><button class="cp" data-copy="claude mcp add orion -- npx -y orion-compute mcp"><svg class="i"><use href="#i-copy"/></svg>Copy</button><span class="k">$</span> claude mcp add orion -- npx -y orion-compute mcp</pre>
+   <div class="scroll"><table class="dt stack"><thead><tr><th>Tool</th><th>What it does</th></tr></thead><tbody>
+    <tr><td><code>orion_run</code></td><td>Code or a command, optional input and output files, one receipt.</td></tr>
+    <tr><td><code>orion_session_open</code> · <code>orion_exec</code> · <code>orion_session_close</code></td><td>Multi-step work; files in <code>/work</code> persist between calls.</td></tr>
+    <tr><td><code>orion_schedule</code></td><td>Keep a command running every N minutes or until a time, with a daily cap.</td></tr>
+    <tr><td><code>orion_schedules</code> · <code>orion_schedule_action</code></td><td>See schedules; pause, resume or delete one.</td></tr>
+    <tr><td><code>orion_account</code> · <code>orion_quote</code> · <code>orion_verify</code> · <code>orion_receipts</code></td><td>Balance and funding, price a run, check a receipt, list recent receipts.</td></tr>
+   </tbody></table></div>
+  </section>
+
+  <section class="dsec" id="d-sandbox" data-t="Sandbox limits"><h3>Sandbox limits</h3>
+   <div class="scroll"><table class="dt"><tbody>
+    <tr><td>Network</td><td>None. Pass data in with the call or as files.</td></tr>
+    <tr><td>System</td><td>Read-only; only <code>/work</code> is writable and it is wiped when the session closes.</td></tr>
+    <tr><td>Memory, processes</td><td>Capped per session</td></tr>
+    <tr><td>Time</td><td>Your budget: the session stops the second it runs out. Idle sessions close on their own.</td></tr>
+    <tr><td>Billing</td><td>Per started second at the node rate (see <a href="#home">estimator</a>). Unused budget is refunded to you.</td></tr>
+   </tbody></table></div>
+  </section>
+
+  <section class="dsec" id="d-receipt" data-t="Receipts"><h3>Receipt format</h3><p>Closing a session returns a JSON receipt. The node signs the canonical JSON of every field except <code>sig</code> (keys sorted, no whitespace) with its ed25519 key.</p>
+   <div class="scroll"><table class="dt stack"><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody>
+    <tr><td><code>session</code></td><td>Session id (0x + 64 hex)</td></tr><tr><td><code>account</code></td><td>The paying ORION account</td></tr><tr><td><code>worker</code></td><td>shell, python or node</td></tr>
+    <tr><td><code>opened</code> · <code>closed</code> · <code>seconds</code></td><td>When it ran and the seconds billed</td></tr><tr><td><code>rate</code> · <code>budget</code> · <code>paid</code> · <code>refund</code></td><td>The money, in USDG</td></tr>
+    <tr><td><code>execs</code> · <code>output</code></td><td>Commands with exit codes, and sha256 of all output</td></tr><tr><td><code>node</code> · <code>sig</code></td><td>Node id and public key, and the base64 ed25519 signature</td></tr>
+   </tbody></table></div>
+   <h4>Verify it yourself</h4>
+   <pre><span class="c">// browsers and Node 20+</span>
+const { sig, ...body } = receipt;
+const canon = v =&gt; Array.isArray(v) ? `[${v.map(canon)}]` : v &amp;&amp; typeof v === 'object' ? `{${Object.keys(v).sort().map(k =&gt; JSON.stringify(k) + ':' + canon(v[k]))}}` : JSON.stringify(v);
+const key = await crypto.subtle.importKey('spki', b64(receipt.node.pub), 'Ed25519', false, ['verify']);
+const ok  = await crypto.subtle.verify('Ed25519', key, b64(sig), new TextEncoder().encode(canon(body)));</pre>
+  </section>
+
+  <section class="dsec" id="d-vault" data-t="Vault"><h3>Vault</h3>
+   <ul class="dl"><li>USDG deposits are kept per ORION account on Robinhood Chain. The first wallet that funds an account is its payer.</li><li>The node can only <b>settle</b> compute that ran, never more than the balance, and at most the daily cap per account.</li><li>There is no owner withdraw function. Settlements split on the spot to the treasury and the buyback wallet.</li><li>The payer refunds the unused balance: request, wait 10 minutes (so the last seconds already run can settle), complete.</li><li>A new node address only takes effect 2 days after it is proposed.</li></ul>
+   <pre><span class="c">// OrionVault (Solidity 0.8.24, source on GitHub)</span>
+function deposit(bytes20 account, uint256 amount) external;
+function requestRefund(bytes20 account, uint256 amount) external;   <span class="c">// payer only</span>
+function refund(bytes20 account) external;                          <span class="c">// payer only, after 10 min</span>
+function settle(bytes20 account, uint256 amount, bytes32 usage) external; <span class="c">// node only, capped per day</span>
+function accounts(bytes20) external view returns (uint128 balance, address payer, uint64 refundAt, uint128 refundAmount, uint64 day, uint128 settledToday);</pre>
+  </section>
+
+  <section class="dsec" id="d-sched" data-t="Scheduler"><h3>Scheduler</h3>
+   <ul class="dl"><li><b>Every N minutes</b> (1 to 1440), optionally <b>until</b> a time within 7 days.</li><li>Each run is a normal sealed session: metered, free seconds first, its own signed receipt.</li><li>A schedule pauses itself for the day at its daily cap and resumes at 00:00 UTC; an empty balance or a pending refund stops it with the reason shown.</li><li>Manage schedules from the console, the CLI or MCP.</li></ul>
+  </section>
+
+  <section class="dsec" id="d-hold" data-t="Holder tiers"><h3>Holder tiers</h3><p>Link a wallet to your ORION account once with a free signature. Every UTC day its $ORION balance is read on chain and the tier's free seconds are added, spent before your vault. Unused free seconds do not pile up.</p>
+   <div class="scroll"><table class="dt"><thead><tr><th>Tier</th><th class="n">Hold at least</th><th class="n">Free seconds / day</th></tr></thead><tbody id="d-tiers"></tbody></table></div>
+  </section>
+
+  <section class="dsec" id="d-fees" data-t="Fees &amp; burns"><h3>Fees &amp; burns</h3><p>Every settlement is split by the vault itself: 30% to the treasury (servers), 70% to the buyback wallet, which buys $ORION and sends it to <code>0x…dEaD</code>. Every burn is listed on <a href="#burns">/burns</a>, read from the chain.</p></section>
