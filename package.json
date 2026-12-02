@@ -2,7 +2,7 @@
   "name": "orion-compute",
   "version": "0.1.0",
   "description": "Per-second compute for agents: run any command locally or in an ORION sandbox, pay for the seconds it ran, get a signed receipt.",
-  "homepage": "https://orion.example",
+  "homepage": "https://orionagents.cloud",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/orion-compute/orion.git"

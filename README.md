@@ -10,7 +10,7 @@ $ npx orion-compute run --cloud -- python3 -c "print(6*7)"
 ✓ paid 0.000400 USDG · refund 0.239600 USDG
 ```
 
-Site [orion.example](https://orion.example) · npm [orion-compute](https://www.npmjs.com/package/orion-compute)
+Site [orionagents.cloud](https://orionagents.cloud) · npm [orion-compute](https://www.npmjs.com/package/orion-compute)
 
 ## Install
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # From the dev machine: build the site and install ORION (site + owner panel + compute node + settler) on the SNI-router VPS.
-#   DOMAIN=orion.example HOSTIP=<server ip> SSH_KEY=<path to your ssh key> bash deploy/vps-push.sh   (GET_CERT=1 once DNS points there)
+#   DOMAIN=orionagents.cloud HOSTIP=<server ip> SSH_KEY=<path to your ssh key> bash deploy/vps-push.sh   (GET_CERT=1 once DNS points there)
 set -euo pipefail
 : "${DOMAIN:?set DOMAIN}"; : "${HOSTIP:?set HOSTIP}"; SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519}
 cd "$(dirname "$0")/.."

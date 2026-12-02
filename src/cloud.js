@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { nodeKey, home, verifyReceipt } from "./receipt.js";
 import { signRequest } from "./auth.js";
 
-// Used when you pass a bare --cloud and ORION_CLOUD is not set: the public node at orion.example. Pass --cloud <url> for any other node.
-export const DEFAULT_CLOUD = "https://orion.example";
+// Used when you pass a bare --cloud and ORION_CLOUD is not set: the public node at orionagents.cloud. Pass --cloud <url> for any other node.
+export const DEFAULT_CLOUD = "https://orionagents.cloud";
 // Public explorer for the default node: every closed session, its receipt checked in the browser.
-export const SCAN = "https://orion.example/scan";
+export const SCAN = "https://orionagents.cloud/scan";
 export const scanUrl = (nodeUrl, session) => (new URL(nodeUrl).origin === DEFAULT_CLOUD ? `${SCAN}#${session}` : null);
 
 export function client(url = process.env.ORION_CLOUD, { dir = home() } = {}) {

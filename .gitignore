@@ -13,3 +13,4 @@ site/data/
 site/node_modules/
 data/
 web-qliphoth-old/
+publish-npm.cmd

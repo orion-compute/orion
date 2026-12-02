@@ -3,7 +3,7 @@
 #   orion-site     (site/server.mjs)  :6095  the website, the private owner panel, holder links, /api/token
 #   orion-node     (server/main.js)   :8797  the compute node + scheduler, bwrap sandboxes, served at https://$DOMAIN/v1
 #   orion-settler  (site/settler.mjs)        settles used compute to OrionVault; its EVM key never leaves this box
-# Run on the VPS: DOMAIN=orion.example bash /tmp/vps-remote.sh   (expects /tmp/orion.tgz). GET_CERT=1 gets the certificate.
+# Run on the VPS: DOMAIN=orionagents.cloud bash /tmp/vps-remote.sh   (expects /tmp/orion.tgz). GET_CERT=1 gets the certificate.
 # Never uses `certbot --nginx` (it would add a listen 443 that collides with the stream router).
 set -euo pipefail
 : "${DOMAIN:?set DOMAIN}"; APP=/opt/orion; SITE_PORT=6095; NODE_PORT=8797; WEB=/var/www/$DOMAIN; NODE_DATA=/var/lib/orion
