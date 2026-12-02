@@ -88,7 +88,8 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
     if (budget > maxBudgetM) throw http(400, `budget is above the maximum of ${fromMicro(maxBudgetM, 6)} ${currency} per session`);
     if (!Object.hasOwn(runner.images, worker)) throw http(400, `unknown worker "${worker}" (have: ${Object.keys(runner.images).join(", ")})`);
     if (live.size >= maxSessions) throw http(503, "this node is full, try again shortly");
-    if (ledger.countOpen(account) >= maxPerAccount) throw http(429, maxPerAccount === 1 ? "you already have a session open; close it first (one per account)" : `at most ${maxPerAccount} open sessions per account`);
+    // scheduled runs get one slot of their own, so a schedule never fails because you are running something by hand
+    if (ledger.countOpen(account) >= maxPerAccount + (source === "sched" ? 1 : 0)) throw http(429, maxPerAccount === 1 ? "you already have a session open; close it first (one per account)" : `at most ${maxPerAccount} open sessions per account`);
     const id = "0x" + randomBytes(32).toString("hex");
     const maxSeconds = Number(budget / rateM);
     const row = ledger.openSession({ id, account, worker, rate: rateM, budget, opened: Date.now(), source, dailyCap: dailyCapM });

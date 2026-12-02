@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Installs/updates Orion on a box whose :443 is an nginx `stream` SNI router forwarding names to 127.0.0.1:8443 (proxy_protocol).
 #   orion-site     (site/server.mjs)  :6095  the website, the private owner panel, holder links, /api/token
-#   orion-node     (server/main.js)   :8797  the compute node + scheduler, bwrap sandboxes, served at https://$DOMAIN/v1
+#   orion-node     (server/main.js)   :8817  the compute node + scheduler, bwrap sandboxes, served at https://$DOMAIN/v1
 #   orion-settler  (site/settler.mjs)        settles used compute to OrionVault; its EVM key never leaves this box
 # Run on the VPS: DOMAIN=orionagents.cloud bash /tmp/vps-remote.sh   (expects /tmp/orion.tgz). GET_CERT=1 gets the certificate.
 # Never uses `certbot --nginx` (it would add a listen 443 that collides with the stream router).
 set -euo pipefail
-: "${DOMAIN:?set DOMAIN}"; APP=/opt/orion; SITE_PORT=6095; NODE_PORT=8797; WEB=/var/www/$DOMAIN; NODE_DATA=/var/lib/orion
+: "${DOMAIN:?set DOMAIN}"; APP=/opt/orion; SITE_PORT=6095; NODE_PORT=8817; WEB=/var/www/$DOMAIN; NODE_DATA=/var/lib/orion
 
 # sandbox tools: bubblewrap, and Python 3.12 for the python worker (the system python3 is too old)
 rpm -q bubblewrap >/dev/null 2>&1 || dnf install -y -q bubblewrap
