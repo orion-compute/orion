@@ -126,7 +126,16 @@ async function sendTx(tx, msgId) {
 }
 
 // ---------- the USDG vault ----------
+let VAULT_ARMED = 0, VAULT_BUSY = false;
 $("#vaultGo").onclick = async () => {
+  if (VAULT_BUSY) return;
+  // a live vault exists: replacing it needs a second click within 8 s (stops accidental double deploys)
+  if (ME && ME.vault && ME.vault.vault && Date.now() - VAULT_ARMED > 8000) {
+    VAULT_ARMED = Date.now();
+    say("#vaultMsg", "A vault is already live. Click again within 8 seconds to deploy a NEW one and switch the site to it.", "err");
+    return;
+  }
+  VAULT_ARMED = 0; VAULT_BUSY = true;
   try {
     $("#vaultGo").disabled = true;
     const treasury = ($("#vaultTreasury").value.trim() || ME.wallet).toLowerCase(), buyback = ($("#vaultBuyback").value.trim() || ME.wallet).toLowerCase();
@@ -141,7 +150,7 @@ $("#vaultGo").onclick = async () => {
     ME.vault = v; showVault();
     say("#vaultMsg", "Done: vault " + v.vault.slice(0, 8) + "…" + v.vault.slice(-4) + " is live. Deposits open on the site within a minute.", "okk");
   } catch (e) { say("#vaultMsg", e.code === 4001 ? "You declined in the wallet. Nothing was sent." : e.message, "err"); }
-  finally { $("#vaultGo").disabled = false; }
+  finally { $("#vaultGo").disabled = false; VAULT_BUSY = false; }
 };
 
 // ---------- sign-in (the same wallet sign-in as the game) ----------
