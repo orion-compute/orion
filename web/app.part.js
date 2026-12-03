@@ -21,7 +21,7 @@ const ACC=[
  {t:'Web',f:'routes',code:'<span class="k">/play</span>     run code on free trial seconds\n<span class="k">/console</span>  vault, schedules, receipts\n<span class="k">/scan</span>     verify any receipt\n<span class="k">/burns</span>    every buyback & burn'}];
 let at=0;
 function renderAcc(){$('#atabs').innerHTML=ACC.map((a,i)=>'<button role="tab" aria-selected="'+(i===at)+'" data-i="'+i+'">'+a.t+'</button>').join('');$('#atitle').textContent=ACC[at].f;
- const plain=ACC[at].code.replace(/<[^>]+>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>');$('#apane').innerHTML='<pre role="tabpanel"><button class="cp" data-copy="'+esc(plain)+'"><svg class="i"><use href="#i-copy"/></svg>Copy</button><span id="tw"></span></pre>';
+ const plain=ACC[at].code.replace(/<[^>]+>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>');$('#apane').innerHTML='<pre role="tabpanel">'+(NPM_LIVE||ACC[at].t==='Web'?'<button class="cp" data-copy="'+esc(plain)+'"><svg class="i"><use href="#i-copy"/></svg>Copy</button>':'')+'<span id="tw"></span>'+(NPM_LIVE||ACC[at].t==='Web'?'':'<span class="cp soon">available at launch</span>')+'</pre>';
  const tw=$('#tw'),html=ACC[at].code;if(RM){tw.innerHTML=html;return}let i=0;const id=++typeId;
  (function ty(){if(id!==typeId)return;i=Math.min(html.length,i+4);while(i<html.length&&(html[i-1]==='<'||html[i-1]==='&'||(html.lastIndexOf('<',i)>html.lastIndexOf('>',i-1))||(html.lastIndexOf('&',i)>html.lastIndexOf(';',i-1))))i++;tw.innerHTML=html.slice(0,i)+'<span style="color:#9fdcff">▍</span>';if(i<html.length)setTimeout(ty,12);else tw.innerHTML=html})()}
 let typeId=0;
@@ -55,14 +55,19 @@ function renderKpis(){const a=S.acct;
  const spent=S.scheds.reduce((s,x)=>s+Number(x.today.spent),0);$('#k-spent').textContent=fmt(spent,4)+' / '+fmt(cap,0);$('#k-capb').style.width=Math.min(100,spent/cap*100)+'%';countTo($('#k-burn'),S.burned,0)}
 let vmode='dep';
 function setV(m){vmode=m;$('#vt-dep').setAttribute('aria-pressed',m==='dep');$('#vt-ref').setAttribute('aria-pressed',m==='ref');
- const bal=S.acct?Number(S.acct.balance):0;$('#v-lbl').textContent=m==='dep'?'Amount to deposit, USDG':'Amount to refund, USDG (unused: '+fmt(bal,4)+')';$('#v-go').textContent=m==='dep'?'Deposit':(S.refundReady?'Complete refund':'Request refund')}
+ const bal=refMax();$('#v-lbl').textContent=m==='dep'?'Amount to deposit, USDG':'Amount to refund, USDG ('+(S.onchain&&S.wallet?'this wallet can refund ':'unused: ')+fmt(bal,4)+')';$('#v-go').textContent=m==='dep'?'Deposit':(S.refundReady?'Complete refund':'Request refund')}
 $('#vt-dep').addEventListener('click',()=>{setV('dep');$('#v-msg').textContent=''});$('#vt-ref').addEventListener('click',()=>{setV('ref');$('#v-msg').textContent=''});
-$$('.seg-q').forEach(b=>b.addEventListener('click',()=>{$('#v-amt').value=b.dataset.q==='max'?(vmode==='ref'?(S.acct?S.acct.balance:'0'):'250.00'):b.dataset.q}));
+$$('.seg-q').forEach(b=>b.addEventListener('click',()=>{$('#v-amt').value=b.dataset.q==='max'?(vmode==='ref'?String(refMax()):'250.00'):b.dataset.q}));
 const B20=()=>KEY.id.slice(2).toLowerCase()+'0'.repeat(24);
-// on-chain view of this account: balance, payer, pending refund
+// on-chain view of this account (balance) and of the connected wallet as its depositor: refund rights are per depositor,
+// each wallet can refund up to what it deposited (OrionVault.depositors(account, wallet): credit, refundAt, refundAmount)
 async function vaultAcct(){if(!CFG.vault||!KEY)return null;const r=await call(CFG.vault,'0xc1e28f41'+B20()).catch(()=>null);if(!r||r.length<2+64*6)return null;
- const w=i=>r.slice(2+64*i,2+64*(i+1));const v={balance:Number(BigInt('0x'+w(0)))/1e6,payer:'0x'+w(1).slice(24),refundAt:Number(BigInt('0x'+w(2)))*1000,refundAmount:Number(BigInt('0x'+w(3)))/1e6};
+ const w=(x,i)=>x.slice(2+64*i,2+64*(i+1));const v={balance:Number(BigInt('0x'+w(r,0)))/1e6,payer:'0x'+w(r,1).slice(24),credit:0,refundAt:0,refundAmount:0};
+ if(S.wallet){const d=await call(CFG.vault,'0x58fa85a1'+B20()+pad(S.wallet)).catch(()=>null);
+  if(d&&d.length>=2+64*3){v.credit=Number(BigInt('0x'+w(d,0)))/1e6;v.refundAt=Number(BigInt('0x'+w(d,1)))*1000;v.refundAmount=Number(BigInt('0x'+w(d,2)))/1e6}}
  S.onchain=v;S.refundAt=v.refundAt||0;S.refundReady=!!v.refundAt&&(await chainNow())>=v.refundAt;return v}
+// the most the connected wallet can refund: its own deposits still unused
+function refMax(){const bal=S.acct?Number(S.acct.balance):0;return S.onchain&&S.wallet?Math.min(S.onchain.credit,S.onchain.balance):bal}
 // the vault compares against block time, so the page does too
 async function chainNow(){try{const b=W?await W.request({method:"eth_getBlockByNumber",params:["latest",false]}):(await (await fetch("https://rpc.mainnet.chain.robinhood.com",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"eth_getBlockByNumber",params:["latest",false]})})).json()).result;return parseInt(b.timestamp,16)*1000}catch{return Date.now()}}
 $('#v-go').addEventListener('click',async()=>{const m=$('#v-msg'),a=parseFloat($('#v-amt').value);m.className='msg';
@@ -76,16 +81,17 @@ $('#v-go').addEventListener('click',async()=>{const m=$('#v-msg'),a=parseFloat($
    m.textContent='Confirm the deposit in your wallet…';const h=await sendTx('0x'+DEP_SEL+B20()+v.toString(16).padStart(64,'0'),CFG.vault);
    S.vlog.unshift({k:'Deposit',a,tx:h,t:Date.now(),n:1});m.className='msg ok';m.textContent='Deposited '+fmt(a,2)+' USDG ✓ It shows in your balance after 3 confirmations (under a minute).'}
   else{
-   const oc=await vaultAcct();if(oc&&oc.payer!=='0x'+'0'.repeat(40)&&oc.payer.toLowerCase()!==S.wallet)throw new Error('Only the wallet that first funded this account can refund it ('+short(oc.payer)+').');
+   const oc=await vaultAcct();if(!oc)throw new Error('Could not read the vault. Try again in a moment.');
+   if(!(oc.credit>0))throw new Error('This wallet has no deposit in this account. Each wallet can refund up to what it deposited.');
+   const most=Math.min(oc.credit,oc.balance);if(!S.refundAt&&a>most+1e-9)throw new Error('This wallet can refund at most '+fmt(most,4)+' USDG (its own deposits still unused).');
    if(S.refundAt&&!S.refundReady)throw new Error('Your refund unlocks at '+new Date(S.refundAt).toISOString().slice(11,16)+' UTC.');
    if(S.refundReady){m.textContent='Confirm the refund in your wallet…';const h=await sendTx('0x'+REF_SEL+B20(),CFG.vault);S.vlog.unshift({k:'Refund',a:S.refundAmt||0,tx:h,t:Date.now(),n:1});S.refundReady=false;m.className='msg ok';m.textContent='Refund sent to your wallet ✓'}
-   else{const v=a>0?amt6(a):(1n<<255n);m.textContent='Confirm the refund request in your wallet…';
+   else{const v=a>0?amt6(Math.min(a,most)):amt6(most);m.textContent='Confirm the refund request in your wallet…';
     const h=await sendTx('0x'+REQ_SEL+B20()+v.toString(16).padStart(64,'0'),CFG.vault);
-    S.vlog.unshift({k:'Refund request',a:a||Number(S.acct?.balance||0),tx:h,t:Date.now(),n:1});S.refundAmt=a;await vaultAcct();
+    S.vlog.unshift({k:'Refund request',a:a>0?Math.min(a,most):most,tx:h,t:Date.now(),n:1});S.refundAmt=a>0?Math.min(a,most):most;await vaultAcct();
     m.className='msg ok';m.textContent='Requested ✓ In 10 minutes the node has charged the last seconds it ran; then press "Complete refund".'}}
  }catch(e){m.className='msg bad';m.textContent=e.code===4001?'You declined in the wallet. Nothing was sent.':(e.message||String(e))}
  finally{b.disabled=false;setTimeout(()=>{loadAccount().then(renderConsole)},4000)}});
-// the payer can only refund an account that this wallet funded first (OrionVault.accounts(acct).payer)
 const DEP_SEL='6503126e',REQ_SEL='8ec35108',REF_SEL='5a8f9b81';
 setInterval(async()=>{if(S.refundAt&&!S.refundReady&&(await chainNow())>=S.refundAt){S.refundReady=true;if(cur==='console'){setV('ref');$('#v-msg').className='msg ok';$('#v-msg').textContent='Your refund is ready: press "Complete refund".'}}},5000);
 function renderVlog(){const dep=(S.acct&&S.acct.deposits||[]).map(d=>({k:'Deposit',a:+d.amount,tx:d.tx,t:Date.parse(d.at)}));const rows=S.vlog.concat(dep.filter(d=>!S.vlog.some(v=>v.tx===d.tx)));
@@ -103,7 +109,7 @@ function renderScheds(){const on=S.scheds.filter(s=>s.state==='running').length;
   return '<div class="sc'+(run?'':' off')+'"><h4><span>'+esc(s.name)+'</span>'+(run?'<span class="tag live ok"><span class="dot"></span>running</span>':'<span class="tag bad">'+esc(s.state)+'</span>')+'</h4>'+
  '<div class="row" style="flex-wrap:nowrap;gap:14px">'+ring(sp/cap)+'<dl class="kv" style="flex:1"><dt>'+(s.until?'Every '+s.every+' min until':'Every')+'</dt><dd>'+(s.until?esc(s.until.slice(11,16))+' UTC':esc(s.every)+' min')+'</dd><dt>Runs today</dt><dd>'+s.today.runs+'</dd><dt>Spent / cap</dt><dd>'+fmt(sp,4)+' / '+fmt(cap,2)+'</dd><dt>Next</dt><dd>'+(s.next?esc(s.next.slice(11,19))+' UTC':'—')+'</dd></dl></div>'+
  '<p class="note mono" style="overflow-wrap:anywhere">$ '+esc(s.cmd.slice(0,120))+'</p>'+(s.why?'<p class="note">'+(run?'':'Stopped: ')+esc(s.why)+'</p>':'')+
- '<div class="row"><button data-t="'+s.id+'" data-a="'+(s.state==='paused'||s.state==='stopped'?'resume':'pause')+'">'+(s.state==='paused'||s.state==='stopped'?'Resume':'Pause')+'</button><button data-d="'+s.id+'">Delete</button>'+(s.last?'<a class="btn" href="#scan" data-r="'+esc(s.last.split('/').pop())+'">Last receipt</a>':'')+'</div></div>'}).join(''):'<div class="empty">No schedules. Add one above or run <code>npx '+N+' schedule --every 5 -- …</code>.</div>'}
+ '<div class="row"><button data-t="'+s.id+'" data-a="'+(s.state==='paused'||s.state==='stopped'?'resume':'pause')+'">'+(s.state==='paused'||s.state==='stopped'?'Resume':'Pause')+'</button><button data-d="'+s.id+'">Delete</button>'+(s.last?'<a class="btn" href="#scan" data-r="'+esc(s.last.split('/').pop())+'">Last receipt</a>':'')+'</div></div>'}).join(''):'<div class="empty">No schedules. Add one above'+(NPM_LIVE?' or run <code>npx '+N+' schedule --every 5 -- …</code>':'')+'.</div>'}
 $('#scheds').addEventListener('click',async e=>{const t=e.target.closest('[data-t]'),d=e.target.closest('[data-d]'),r=e.target.closest('[data-r]');
  if(r){pendingId=r.dataset.r;return}
  try{if(t)await sapi('POST','/v1/schedules/'+t.dataset.t+'/'+t.dataset.a);if(d)await sapi('POST','/v1/schedules/'+d.dataset.d+'/delete')}catch(x){$('#s-msg').className='msg bad';$('#s-msg').textContent=x.message}
@@ -129,7 +135,9 @@ let pendingId=null;
 const show=r=>JSON.stringify(r,null,2);
 async function loadIntoScan(id){try{$('#sc-in').value=show(await receipt(id));await doVerify()}catch(e){$('#sc-out').innerHTML='<p class="msg bad">'+esc(e.message)+'</p>'}}
 $('#sc-last').addEventListener('click',async()=>{const st=await loadStats();const r=st&&st.recent&&st.recent[0];if(r)loadIntoScan(r.session);else $('#sc-out').innerHTML='<p class="msg bad">No runs on the node yet.</p>'});
-$('#sc-tamper').addEventListener('click',()=>{try{const r=JSON.parse($('#sc-in').value);const p=usd(r.paid);r.paid=(p+0.0004).toFixed(6)+' USDG';$('#sc-in').value=show(r)}catch{$('#sc-out').innerHTML='<p class="msg bad">Load a receipt first.</p>'}});
+$('#sc-tamper').addEventListener('click',async()=>{let r;try{if(!$('#sc-in').value.trim()){const st=await loadStats(),x=st&&st.recent&&st.recent[0];if(x)$('#sc-in').value=show(await receipt(x.session))}r=JSON.parse($('#sc-in').value)}catch{$('#sc-out').innerHTML='<p class="msg bad">Load a receipt first.</p>';return}
+ const was=r.paid;r.paid=(usd(r.paid)+0.0004).toFixed(6)+' USDG';$('#sc-in').value=show(r);await doVerify();
+ $('#sc-out').insertAdjacentHTML('afterbegin','<p class="msg bad" style="margin-bottom:10px">Edited one field: paid '+esc(was)+' → '+esc(r.paid)+'. The signature no longer matches.</p>')});
 async function doVerify(){let r;const o=$('#sc-out'),raw=$('#sc-in').value.trim();o.classList.remove('holo');
  const id=/^(0x[0-9a-fA-F]{64})$/.exec(raw);if(id){$('#sc-in').value='';return loadIntoScan(id[1].toLowerCase())}
  try{r=JSON.parse(raw)}catch{o.innerHTML='<p class="msg bad">Paste a receipt (JSON) or a session id (0x + 64 hex).</p>';return}
@@ -158,11 +166,15 @@ $('#p-pre').innerHTML=Object.keys(PRE).map((k,i)=>'<button data-k="'+k+'" aria-p
 $('#p-code').value=PRE['Price check'];
 $('#p-pre').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;$$('#p-pre button').forEach(x=>x.setAttribute('aria-pressed',x===b));$('#p-code').value=PRE[b.dataset.k]});
 const PIPE=['Open a sealed sandbox · no network · read-only system','Run your code within the time budget','Meter the seconds, free seconds first','Sign the receipt with the node key'];
+const TRIAL_WHY={network_limit:'Free trial limit reached on your network today. Link a $'+SYM+' wallet for daily free seconds or deposit USDG.',
+ daily_pool_empty:"Today's free trial pool is used up; it refills at 00:00 UTC."};
+const noSeconds=why=>TRIAL_WHY[why]||'No free seconds left on this account. Deposit USDG in the console or link a $'+SYM+' wallet for daily free seconds.';
 async function setTrial(){const a=await loadAccount();if(!a){$('#p-trial').textContent=S.acctErr||'node unreachable';return}
- const fs=Math.floor(Number(a.free)/RATE),bs=Math.floor(Number(a.balance)/RATE);$('#p-trial').textContent=fs+' free seconds'+(bs?' · '+bs+' s in vault':'')}
+ const fs=Math.floor(Number(a.free)/RATE),bs=Math.floor(Number(a.balance)/RATE);$('#p-trial').textContent=fs+' free seconds'+(bs?' · '+bs+' s in vault':'');
+ const out=$('#p-out');if(!fs&&!bs&&a.trialReason&&TRIAL_WHY[a.trialReason]&&out&&!out.dataset.ran)out.textContent=TRIAL_WHY[a.trialReason]}
 $('#p-pipe').innerHTML=PIPE.map(p=>'<li><span class="spin"></span>'+p+'</li>').join('');
 $('#p-run').addEventListener('click',async()=>{const btn=$('#p-run'),out=$('#p-out');
- btn.disabled=true;$('#p-rcpt').innerHTML='';$('#p-pipe').innerHTML=PIPE.map(p=>'<li><span class="spin"></span>'+p+'</li>').join('');const li=$$('#p-pipe li');
+ btn.disabled=true;out.dataset.ran=1;$('#p-rcpt').innerHTML='';$('#p-pipe').innerHTML=PIPE.map(p=>'<li><span class="spin"></span>'+p+'</li>').join('');const li=$$('#p-pipe li');
  const budget=Math.min(30,Math.max(2,+$('#p-budget').value||5));let sid=null;
  try{li[0].className='run';
   const s=await sapi('POST','/v1/sessions',{worker:'node',seconds:budget,source:'play'});sid=s.session;li[0].className='done';li[1].className='run';
@@ -177,7 +189,7 @@ $('#p-run').addEventListener('click',async()=>{const btn=$('#p-run'),out=$('#p-o
   const{receipt:rc}=await sapi('POST','/v1/sessions/'+sid+'/stop');sid=null;const v=await verify(rc);li[3].className='done';rcache.set(rc.session,rc);
   $('#p-rcpt').innerHTML='<div class="slip holo"><dl class="kv"><dt>session</dt><dd>'+esc(short(rc.session))+'</dd><dt>seconds</dt><dd>'+rc.seconds+' s</dd><dt>paid</dt><dd>'+esc(rc.paid)+(usd(rc.paid)>0?'':' · free')+'</dd><dt>refund</dt><dd>'+esc(rc.refund)+'</dd><dt>output</dt><dd>'+esc(String(rc.output).slice(0,24))+'…</dd><dt>signature</dt><dd>'+esc(rc.sig.slice(0,22))+'…</dd></dl><div style="height:34px"></div><span class="stamp" style="color:var(--'+(v.ok?'ok':'bad')+')" id="p-st">'+(v.ok?'SIGNED':'CHECK FAILED')+'</span></div><div class="row" style="margin-top:12px"><a class="btn" href="#scan" id="p-ver"><svg class="i"><use href="#i-shield"/></svg>Verify on /scan<svg class="i ar"><use href="#i-arrow"/></svg></a></div>';
   requestAnimationFrame(()=>requestAnimationFrame(()=>$('#p-st').classList.add('on')));$('#p-ver').addEventListener('click',()=>pendingId=rc.session)}
- catch(e){out.textContent='✗ '+(e.status===402?'No free seconds left on this account. Deposit USDG in the console or link a $'+SYM+' wallet for daily free seconds.':e.name==='NotSupportedError'?'This browser cannot make an ed25519 key. Update it, or use the CLI: npx '+N+' run --cloud':e.message);
+ catch(e){out.textContent='✗ '+(e.status===402?noSeconds((e.data&&e.data.trialReason)||(S.acct&&S.acct.trialReason)):e.name==='NotSupportedError'?'This browser cannot make an ed25519 key. Update it'+(NPM_LIVE?', or use the CLI: npx '+N+' run --cloud':' and try again.'):e.message);
   $$('#p-pipe li').forEach(l=>{if(l.className==='run')l.className=''});if(sid)sapi('POST','/v1/sessions/'+sid+'/stop').catch(()=>{})}
  finally{btn.disabled=false;setTrial();poll()}});
 

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { ethers } from "ethers";
 import { createToken } from "./token.mjs";
 import { createExtras } from "./extras.mjs";
+import { createProof } from "./proof.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
@@ -28,6 +29,16 @@ const SETTLER = (() => { try { return ethers.getAddress(fs.readFileSync(process.
 const VAULT_BPS = Number(process.env.VAULT_TREASURY_BPS || 3000), VAULT_CAP = String(process.env.ORION_DAILY_CAP || "5");
 async function saveVault(hash) {
   if (!/^0x[0-9a-fA-F]{64}$/.test(String(hash || ""))) throw fail("Send the deploy transaction hash.");
+  const old = vaultInfo();
+  if (old?.tx && old.tx.toLowerCase() === String(hash).toLowerCase()) return old;   // same deploy sent twice
+  // once a vault is live, the node's ledger holds balances backed by it; a new vault may only replace it while the old
+  // one holds no user money at all (otherwise those balances would become spendable with nothing behind them)
+  if (old?.vault) {
+    let held = null;
+    try { held = await new ethers.Contract(old.vault, ["function totalBalance() view returns (uint256)"], token.provider).totalBalance(); } catch {}
+    if (held == null) throw fail("Could not read the live vault's balances from the chain, so it was not replaced. Try again in a minute.", 503);
+    if (held > 0n) throw fail(`A vault is already live (${old.vault}) and still holds ${ethers.formatUnits(held, 6)} USDG of user balances. It cannot be replaced until every balance is settled or refunded.`, 409);
+  }
   let rc = null; for (let i = 0; i < 40 && !rc; i++) { rc = await token.provider.getTransactionReceipt(hash).catch(() => null); if (!rc) await new Promise((r) => setTimeout(r, 1500)); }
   if (!rc || rc.status !== 1 || !rc.contractAddress) throw fail("That transaction did not deploy a contract.");
   const tx = await token.provider.getTransaction(hash);
@@ -57,7 +68,8 @@ const page = () => {
   if (pageCache.at === key) return pageCache.v;
   let html = fs.readFileSync(path.join(ROOT, "web", "index.html"), "utf8");
   html = html.replace("/*__CFG__*/null", JSON.stringify(cfg).split("<").join("\u003c"))
-    .split("__GITHUB__").join(GITHUB).split("__XURL__").join(XH ? "https://x.com/" + XH : "#").split("__XHANDLE__").join(XH ? "@" + XH : "soon");
+    .split("__GITHUB__").join(GITHUB).split("__XURL__").join(XH ? "https://x.com/" + XH : "#").split("__XHANDLE__").join(XH ? "@" + XH : "soon")
+    .split("__XLINK__").join(XH ? `<a href="https://x.com/${XH}" target="_blank" rel="noopener">X · @${XH}</a>` : "<span class=\"mute\">X · soon</span>");
   return (pageCache = { at: key, v: html }).v;
 };
 
@@ -83,6 +95,33 @@ function verify(wallet, n, sig) {
   if (who !== r.w) throw fail("That signature is not from this wallet.", 401);
   const t = crypto.randomBytes(32).toString("hex"); sessions.set(hash(t), { w: who, exp: Date.now() + 30 * 864e5 }); saveSessions();
   return t;
+}
+// ---------- panel owners ----------
+// ORION_OWNER_WALLETS (comma-separated) is the allowlist. Without it, the first wallet that signs in on the private panel
+// address becomes the owner (kept in DATA/panel-owner.json) and every other wallet is refused.
+const OWNER_FILE = path.join(DATA, "panel-owner.json");
+const isW = (a) => /^0x[0-9a-f]{40}$/.test(a);
+const envOwners = () => (process.env.ORION_OWNER_WALLETS || "").split(",").map((s) => s.trim().toLowerCase()).filter(isW);
+const savedOwner = () => { try { const o = JSON.parse(fs.readFileSync(OWNER_FILE, "utf8")).wallet; return isW(o) ? o : null; } catch { return null; } };
+const ownerList = () => { const e = envOwners(); if (e.length) return e; const s = savedOwner(); return s ? [s] : []; };
+function panelOwner(wallet, keyOk) {
+  if (!keyOk || !wallet) return false;
+  const list = ownerList();
+  if (list.length) return list.includes(wallet);
+  const t = OWNER_FILE + ".tmp";   // first signed-in wallet with the key claims the panel, once
+  fs.writeFileSync(t, JSON.stringify({ wallet, at: new Date().toISOString() }), { mode: 0o600 }); fs.renameSync(t, OWNER_FILE);
+  console.log(`panel owner set to ${wallet} (first sign-in with the panel key)`);
+  return true;
+}
+// the settler pays gas for every settlement: show its ETH in the panel and warn when it runs low
+const SETTLER_MIN_ETH = ethers.parseEther(process.env.ORION_SETTLER_MIN_ETH || "0.0005");
+let gasCache = { at: 0, v: null };
+async function settlerGas() {
+  if (!SETTLER) return null;
+  if (Date.now() - gasCache.at < 60_000 && gasCache.v) return gasCache.v;
+  try { const b = await token.provider.getBalance(SETTLER); gasCache = { at: Date.now(), v: { address: SETTLER, eth: ethers.formatEther(b), low: b < SETTLER_MIN_ETH } }; }
+  catch { return { address: SETTLER, eth: null, low: null }; }
+  return gasCache.v;
 }
 const tokenOf = (req) => (new RegExp(`(?:^|;\\s*)${COOKIE}=([0-9a-f]{64})`).exec(req.headers.cookie || "") || [])[1];
 const who = (req) => { const t = tokenOf(req), s = t && sessions.get(hash(t)); return s && s.exp > Date.now() ? s.w : null; };
@@ -117,7 +156,15 @@ const body = (req) => new Promise((ok, no) => { let n = 0, d = ""; req.on("data"
 // per-address request budget for the API
 const hits = new Map();
 setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (v.reset < now) hits.delete(k); }, 60_000).unref();
-const ipOf = (req) => { const ra = req.socket.remoteAddress || ""; const loop = /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(ra); return (loop && String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()) || ra; };
+// behind nginx (loopback) the client is the right-most X-Forwarded-For entry: our nginx sets it to $client_ip, and a
+// proxy that appends puts the address it saw last, while anything to its left came from the client and can be forged.
+// (X-Real-IP is not trusted: our nginx does not set it, so a client could send its own.)
+const ipOf = (req) => {
+  const ra = req.socket.remoteAddress || "";
+  if (!/^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(ra)) return ra;
+  const xff = String(req.headers["x-forwarded-for"] || "").split(",").map((s) => s.trim()).filter(Boolean);
+  return xff[xff.length - 1] || ra;
+};
 const limited = (req) => { const k = ipOf(req), now = Date.now(); let h = hits.get(k); if (!h || h.reset < now) hits.set(k, (h = { n: 0, reset: now + 60_000 })); return ++h.n > 120; };
 
 // dev only (PROXY_NODE=1): forward /v1 to the local node the way nginx does in production, client address in X-Forwarded-For
@@ -128,6 +175,21 @@ function proxyNode(req, res, url) {
   up.on("error", () => { if (!res.headersSent) send(res, 502, { error: "The node did not answer." }); else res.end(); });
   req.pipe(up);
 }
+const SITE_URL = process.env.SITE_URL || "https://orionagents.cloud";
+const proof = createProof({ nodeUrl: NODE_LOCAL.origin, site: SITE_URL, vaultInfo, tokenConfig: () => token.config(), holderConfig: () => extras.holderConfig(),
+  settler: SETTLER, github: GITHUB, npm: "orion-compute", usdg: USDG });
+const LLMS = () => `# ORION
+
+> Sandboxed, per-second compute for AI agents. Every run is sealed (no network), metered by the second and returned with an ed25519-signed receipt anyone can verify. Payments in USDG on Robinhood Chain; $ORION holders get free seconds.
+
+- [Proof: every claim with live evidence](${SITE_URL}/proof)
+- [Proof as JSON](${SITE_URL}/proof.json)
+- [Node info, sandbox limits](${SITE_URL}/v1/node)
+- [Live stats and latest receipts](${SITE_URL}/v1/stats)
+- [Playground: run code free](${SITE_URL}/play)
+- [Verify a receipt](${SITE_URL}/scan)
+- [Docs](${SITE_URL}/docs)
+`;
 const server = http.createServer(async (req, res) => {
   let url, p; try { url = new URL(req.url, "http://x"); p = decodeURIComponent(url.pathname); } catch { return notFound(res); }
   const k = `${req.method} ${p}`;
@@ -142,7 +204,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && /^\/assets\/[\w.-]+\.(png|webp)$/.test(p)) return file(res, path.join(ROOT, "web", "assets", path.basename(p)), { "cache-control": url.searchParams.has("v") ? "public, max-age=31536000, immutable" : "public, max-age=86400" });
     if (req.method === "GET" && p === "/og.png") return file(res, path.join(ROOT, "web", "assets", "og.png"), { "cache-control": "public, max-age=86400" });
     if (req.method === "GET" && (p === "/apple-touch-icon.png" || p === "/favicon.ico")) return file(res, path.join(ROOT, "web", "assets", p === "/favicon.ico" ? "favicon-64.png" : "apple-touch-icon.png"));
-    if (req.method === "GET" && p === "/robots.txt") { res.writeHead(200, { "content-type": "text/plain" }); return res.end("User-agent: *\nDisallow: /owner-\n"); }
+    if (req.method === "GET" && (p === "/proof" || p === "/proof/")) { const h = await proof.html(); res.writeHead(200, { "content-type": TYPES[".html"], "cache-control": "no-cache", ...PAGE }); return res.end(h); }
+    if (req.method === "GET" && p === "/proof.json") { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-cache", "access-control-allow-origin": "*", ...SEC }); return res.end(JSON.stringify(await proof.json(), null, 2)); }
+    if (req.method === "GET" && p === "/llms.txt") { res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }); return res.end(LLMS()); }
+    if (req.method === "GET" && p === "/sitemap.xml") { res.writeHead(200, { "content-type": "application/xml" }); return res.end(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${["/", "/proof", "/play", "/scan", "/docs", "/burns"].map((u) => `<url><loc>${SITE_URL}${u}</loc></url>`).join("")}</urlset>`); }
+    if (req.method === "GET" && p === "/robots.txt") { res.writeHead(200, { "content-type": "text/plain" }); return res.end(`User-agent: *\nDisallow: /owner-\nSitemap: ${SITE_URL}/sitemap.xml\n`); }
     if (!p.startsWith("/api/")) return notFound(res);
 
     // api
@@ -161,9 +227,9 @@ const server = http.createServer(async (req, res) => {
       if (!w && k === "GET /api/panel/me") return send(res, 200, { wallet: null });   // not signed in yet: the panel shows its gate
       if (!w) return send(res, 401, { error: "Sign in with your wallet first." });
       const b = req.method === "POST" ? await body(req) : {};
-      // the private panel address is the key: any wallet signed in from that page may use it
-      const owner = String(req.headers["x-panel-key"] || "") === token.panelKey() || await token.isOwner(w);
-      if (k === "GET /api/panel/me") { const c = token.config(); return send(res, 200, { wallet: w, owner, claimable: false, ownersSet: true, chainId: token.chainId, ca: c.ca || null, symbol: c.symbol, route: c.route || null, practice: false, vault: vaultInfo() }); }
+      // owner = the private panel address (key) AND a wallet on the owner allowlist (see panelOwner)
+      const owner = panelOwner(w, String(req.headers["x-panel-key"] || "") === token.panelKey());
+      if (k === "GET /api/panel/me") { const c = token.config(); return send(res, 200, { wallet: w, owner, claimable: false, ownersSet: ownerList().length > 0, chainId: token.chainId, ca: c.ca || null, symbol: c.symbol, route: c.route || null, practice: false, vault: vaultInfo(), settler: owner ? await settlerGas() : null }); }
       if (!owner) return send(res, 403, { error: "This wallet is not an owner of the panel." });
       if (k === "POST /api/panel/ca") return send(res, 200, await token.setCa(b.ca, w));
       if (k === "POST /api/panel/quote") return send(res, 200, await token.quote(b.usd, w));

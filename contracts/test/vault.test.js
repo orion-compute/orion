@@ -6,6 +6,7 @@ const ACC2 = "0x1111111111111111111111111111111111111111";
 const U = (n) => BigInt(Math.round(n * 1e6));
 const later = async (s) => { await network.provider.send("evm_increaseTime", [s]); await network.provider.send("evm_mine"); };
 const H = ethers.id("receipts");
+let uid = 0; const N = () => ethers.id("usage " + ++uid);   // a fresh settlement id
 
 describe("OrionVault (non-custodial)", () => {
   let usd, vault, admin, node, alice, bob, treasury, buyback, va;
@@ -54,11 +55,11 @@ describe("OrionVault (non-custodial)", () => {
 
   it("node cannot settle more than the balance or the daily cap", async () => {
     await vault.connect(alice).deposit(ACC, U(20));
-    await expect(vault.connect(node).settle(ACC, U(21), H)).to.be.revertedWithCustomError(vault, "OverBalance");
-    await vault.connect(node).settle(ACC, U(4), H);
-    await expect(vault.connect(node).settle(ACC, U(1.5), H)).to.be.revertedWithCustomError(vault, "OverDailyCap");
+    await expect(vault.connect(node).settle(ACC, U(21), N())).to.be.revertedWithCustomError(vault, "OverBalance");
+    await vault.connect(node).settle(ACC, U(4), N());
+    await expect(vault.connect(node).settle(ACC, U(1.5), N())).to.be.revertedWithCustomError(vault, "OverDailyCap");
     await later(86400);
-    await vault.connect(node).settle(ACC, U(5), H);
+    await vault.connect(node).settle(ACC, U(5), N());
     expect((await vault.accounts(ACC)).balance).to.equal(U(11));
   });
 
@@ -67,7 +68,7 @@ describe("OrionVault (non-custodial)", () => {
     await expect(vault.connect(bob).requestRefund(ACC, U(5))).to.be.revertedWithCustomError(vault, "NotPayer");
     await vault.connect(alice).requestRefund(ACC, ethers.MaxUint256);
     await expect(vault.connect(alice).refund(ACC)).to.be.revertedWithCustomError(vault, "TooEarly");
-    await vault.connect(node).settle(ACC, U(1), H);                  // last seconds settled inside the window
+    await vault.connect(node).settle(ACC, U(1), N());                // last seconds settled inside the window
     await later(600);
     const before = await usd.balanceOf(alice.address);
     await expect(vault.connect(alice).refund(ACC)).to.emit(vault, "Refund").withArgs(ACC, alice.address, U(9));
@@ -96,8 +97,63 @@ describe("OrionVault (non-custodial)", () => {
 
   it("tokens held always cover every balance", async () => {
     await vault.connect(alice).deposit(ACC, U(7)); await vault.connect(bob).deposit(ACC2, U(4));
-    await vault.connect(node).settleMany([ACC, ACC2], [U(1), U(2)], [H, H]);
+    await vault.connect(node).settleMany([ACC, ACC2], [U(1), U(2)], [N(), N()]);
     expect(await usd.balanceOf(va)).to.equal(await vault.totalBalance());
     expect(await vault.totalBalance()).to.equal(U(8));
+  });
+  it("a usage id settles only once (settle reverts, settleMany skips)", async () => {
+    await vault.connect(alice).deposit(ACC, U(10));
+    const id = N();
+    await vault.connect(node).settle(ACC, U(1), id);
+    expect(await vault.usedUsage(id)).to.equal(true);
+    await expect(vault.connect(node).settle(ACC, U(1), id)).to.be.revertedWithCustomError(vault, "UsageUsed");
+    await expect(vault.connect(node).settle(ACC, U(1), ethers.ZeroHash)).to.be.revertedWithCustomError(vault, "UsageUsed");
+    await expect(vault.connect(node).settleMany([ACC], [U(1)], [id])).to.emit(vault, "SettleSkipped").withArgs(ACC, U(1), id, 2);
+    expect((await vault.accounts(ACC)).balance).to.equal(U(9));
+  });
+
+  it("settleMany skips a bad row (over balance / over cap) and settles the rest", async () => {
+    await vault.connect(alice).deposit(ACC, U(10)); await vault.connect(bob).deposit(ACC2, U(1));
+    const [a, b, c] = [N(), N(), N()];
+    const tx = vault.connect(node).settleMany([ACC, ACC2, ACC], [U(2), U(3), U(4)], [a, b, c]);
+    await expect(tx).to.emit(vault, "SettleSkipped").withArgs(ACC2, U(3), b, 3);
+    await expect(tx).to.emit(vault, "SettleSkipped").withArgs(ACC, U(4), c, 4);   // 2 + 4 > cap 5
+    expect((await vault.accounts(ACC)).balance).to.equal(U(8));
+    expect((await vault.accounts(ACC2)).balance).to.equal(U(1));
+    expect(await vault.usedUsage(b)).to.equal(false);
+    await expect(vault.connect(alice).settleMany([ACC], [U(1)], [N()])).to.be.revertedWithCustomError(vault, "NotNode");
+    await expect(vault.connect(node).settleMany([ACC], [U(1), U(2)], [N()])).to.be.revertedWithCustomError(vault, "LengthMismatch");
+  });
+
+  it("treasury/buyback wallets only change after a 2-day delay", async () => {
+    await expect(vault.connect(bob).proposeWallets(bob.address, bob.address)).to.be.revertedWithCustomError(vault, "NotAdmin");
+    expect(vault.interface.fragments.map((f) => f.name)).to.not.include("setWallets");
+    await vault.proposeWallets(bob.address, alice.address);
+    await expect(vault.acceptWallets()).to.be.revertedWithCustomError(vault, "TooEarly");
+    expect(await vault.treasury()).to.equal(treasury.address);
+    await vault.connect(alice).deposit(ACC, U(1));
+    await vault.connect(node).settle(ACC, U(1), N());                // still paid to the old wallets meanwhile
+    expect(await usd.balanceOf(treasury.address)).to.equal(U(0.3));
+    await later(2 * 86400);
+    await expect(vault.connect(bob).acceptWallets()).to.be.revertedWithCustomError(vault, "NotAdmin");
+    await expect(vault.acceptWallets()).to.emit(vault, "Wallets").withArgs(bob.address, alice.address);
+    expect(await vault.treasury()).to.equal(bob.address); expect(await vault.buyback()).to.equal(alice.address);
+  });
+
+  it("a 1-unit first deposit by someone else cannot take the real depositor's refund", async () => {
+    await vault.connect(bob).deposit(ACC, 1n);                       // bob front-runs with dust and becomes `payer`
+    await vault.connect(alice).deposit(ACC, U(10));
+    expect((await vault.accounts(ACC)).payer).to.equal(bob.address);
+    await vault.connect(bob).requestRefund(ACC, ethers.MaxUint256);
+    await vault.connect(alice).requestRefund(ACC, ethers.MaxUint256);
+    await later(600);
+    await expect(vault.connect(bob).refund(ACC)).to.emit(vault, "Refund").withArgs(ACC, bob.address, 1n);
+    await expect(vault.connect(alice).refund(ACC)).to.emit(vault, "Refund").withArgs(ACC, alice.address, U(10));
+    expect(await vault.totalBalance()).to.equal(0);
+    // after compute is settled, a depositor gets back at most what is still unused
+    await vault.connect(alice).deposit(ACC, U(4));
+    await vault.connect(node).settle(ACC, U(3), N());
+    await vault.connect(alice).requestRefund(ACC, ethers.MaxUint256); await later(600);
+    await expect(vault.connect(alice).refund(ACC)).to.emit(vault, "Refund").withArgs(ACC, alice.address, U(1));
   });
 });

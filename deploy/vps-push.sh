@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 node web/build.mjs
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-tar --exclude=node_modules --exclude=data --exclude=site/data -czf "$TMP/orion.tgz" server src bin web/index.html web/assets site/server.mjs site/token.mjs site/extras.mjs site/settler.mjs site/panel.html site/wallet.js site/vault-artifact.json site/package.json package.json README.md LICENSE
+tar --exclude=node_modules --exclude=data --exclude=site/data -czf "$TMP/orion.tgz" server src bin web/index.html web/assets site/server.mjs site/token.mjs site/extras.mjs site/proof.mjs site/settler.mjs site/panel.html site/wallet.js site/vault-artifact.json site/package.json package.json README.md LICENSE
 O=(-i "$SSH_KEY" -o BatchMode=yes -o LogLevel=ERROR)
 scp -q "${O[@]}" "$TMP/orion.tgz" deploy/vps-remote.sh "root@$HOSTIP:/tmp/"
 ssh "${O[@]}" "root@$HOSTIP" "DOMAIN=$DOMAIN GET_CERT=${GET_CERT:-0} GITHUB_URL=${GITHUB_URL:-} X_HANDLE=${X_HANDLE:-} bash /tmp/vps-remote.sh; rm -f /tmp/orion.tgz /tmp/vps-remote.sh"

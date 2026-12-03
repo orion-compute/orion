@@ -5,11 +5,13 @@
 //   POST /v1/sessions/:id/exec       run a command in it, output streamed as NDJSON (signed, owner)
 //   POST /v1/sessions/:id/stop       close it: pay the seconds used, refund the rest, get the receipt (signed, owner)
 //   GET  /v1/sessions/:id            status, and the receipt once closed (signed, owner)
-//   GET  /v1/receipts/:id            a closed session's signed receipt (public: receipts are made to be checked)
+//   GET  /v1/receipts/:id            a closed session's signed receipt (public: receipts are made to be checked;
+//                                    since v2 they carry sha256 of each command, never the command text)
 //   GET  /v1/schedules               your scheduled agents (signed)
 //   POST /v1/schedules               create one: cmd, worker, every (minutes) or until (ISO time), budget per run, daily cap (signed)
 //   POST /v1/schedules/:id/(pause|resume|delete)  (signed, owner)
 //   GET  /v1/settlements             recent on-chain settlements (public)
+// Billing is wall-clock: a session pays for every second it is open (start-up included), whatever it does with its CPU share.
 import { createServer } from "node:http";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { signReceipt } from "../src/receipt.js";
@@ -18,95 +20,171 @@ import { makeVerifier } from "../src/auth.js";
 
 const MAX_BODY = 64 * 1024;
 const BODY_TIMEOUT_MS = 15_000; // a request body that has not arrived by then is dropped, so slow senders cannot hold connections open
+const RECEIPT_V = 2;            // v2: execs carry sha256 of the command instead of its text (v1 receipts still verify)
+const SOURCES = new Set(["api", "cli", "mcp", "web"]); // what a client may call itself; "sched" is set by the node only
+const env = process.env;
+const num = (v, d) => (v != null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : d);
+export const cmdHash = (cmd) => "sha256:" + createHash("sha256").update(String(cmd)).digest("hex");
+
+/** The key a client address is counted under: IPv4 as is, IPv6 by its /64 (one subscriber usually owns a whole /64). */
+export function clientKey(ip) {
+  let a = String(ip || "").trim().toLowerCase();
+  if (a.startsWith("::ffff:") && a.includes(".")) return a.slice(7);
+  if (!a.includes(":")) return a;
+  a = a.split("%")[0];
+  const [head, tail = ""] = a.split("::");
+  const h = head ? head.split(":") : [], t = a.includes("::") && tail ? tail.split(":") : [];
+  if (t.length && t[t.length - 1].includes(".")) t.splice(-1, 1, "0", "0"); // embedded IPv4 tail: only the first 64 bits matter
+  const full = a.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return full.slice(0, 4).map((x) => (parseInt(x, 16) || 0).toString(16)).join(":") + "::/64";
+}
 
 export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", maxSessions = 20, maxPerAccount = 3, idleSeconds = 300,
-  maxBudget = "10", minBudget = "0.0004", currency = "USDG", deposit = null, allowed = null, rateLimit = 240, internalKey = "", dailyCap = "5", maxSchedules = 10, minEvery = 1, schedulerTick = 10_000, log = () => {} }) {
+  maxBudget = "10", minBudget = "0.0004", currency = "USDG", deposit = null, allowed = null, rateLimit = 240, internalKey = "", dailyCap = "5", maxSchedules = 10, minEvery = 1, schedulerTick = 10_000,
+  schedMaxSeconds = num(env.ORION_SCHED_MAX_SECONDS, 600), schedConcurrency = num(env.ORION_SCHED_CONCURRENCY, 2),
+  diskMb = num(env.ORION_SESSION_DISK_MB, 200), diskPollMs = 1000,
+  minFreeGb = num(env.ORION_MIN_FREE_GB, runner?.kind === "bwrap" ? 5 : 0), checkpointMs = 15_000, log = () => {} }) {
   // rateLimit: requests per minute per client address (0 turns it off)
   // allowed: null = public node; otherwise a function(account) -> bool, and only those accounts may open sessions
+  // diskMb: most a session may keep in /work + /tmp (polled; over it the session is closed as disk_limit). 0 = off
+  // minFreeGb: new sessions are refused while the data disk has less free space than this
+  // schedMaxSeconds: longest one scheduled run may last, whatever its budget; schedConcurrency: scheduled runs at once
+  // checkpointMs: how often the seconds used by open sessions are saved, so a crash charges them instead of nothing
   const rateM = toMicro(rate), maxBudgetM = toMicro(maxBudget), minBudgetM = toMicro(minBudget), dailyCapM = toMicro(dailyCap);
+  const diskBytes = diskMb > 0 ? diskMb * 1024 * 1024 : 0;
   const check = makeVerifier();
   const live = new Map(); // session id -> { row, box, execs, hash, running, timers, maxSeconds }
+  const ckptKey = (id) => "ckpt:" + id;
+  const clearCkpt = (id) => { try { typeof ledger.delMeta === "function" ? ledger.delMeta(ckptKey(id)) : ledger.setMeta(ckptKey(id), ""); } catch {} };
+  const safely = (p, what) => Promise.resolve(p).catch((e) => log(`${what}: ${e.message}`));
 
   async function close(id, status) {
     const s = live.get(id);
     if (!s || s.closing) return s?.closing;
     s.closing = (async () => {
-      clearTimeout(s.expiry); clearTimeout(s.idle);
-      s.running?.kill();
-      if (s.running) await s.running.done.catch(() => {});
-      const closed = Date.now();
-      const seconds = Math.min(billedSeconds(closed - s.row.opened), s.maxSeconds);
-      const budget = BigInt(s.row.budget), paid = BigInt(seconds) * rateM > budget ? budget : BigInt(seconds) * rateM;
-      const receipt = signReceipt({
-        v: 1, mode: "cloud", session: id, account: s.row.account, worker: s.row.worker, image: s.box?.image ?? null,
-        opened: new Date(s.row.opened).toISOString(), closed: new Date(closed).toISOString(), seconds,
-        rate: fromMicro(rateM, 6) + ` ${currency}/s`, budget: fromMicro(budget, 6) + ` ${currency}`,
-        paid: fromMicro(paid, 6) + ` ${currency}`, refund: fromMicro(budget - paid, 6) + ` ${currency}`,
-        status, settlement: "ledger", execs: s.execs, output: "sha256:" + s.hash.digest("hex"),
-      }, key);
-      ledger.closeSession(id, { closed, seconds, paid, status, receipt: JSON.stringify(receipt) });
-      if (s.box) await runner.destroy(s.box);
-      live.delete(id);
-      log(`close ${id.slice(0, 10)} ${status} ${seconds}s paid ${fromMicro(paid, 6)}`);
-      return receipt;
+      try {
+        clearTimeout(s.expiry); clearTimeout(s.idle); clearInterval(s.disk);
+        try { s.running?.kill(); } catch {}
+        if (s.running) await s.running.done.catch(() => {});
+        const closed = Date.now();
+        // a sandbox that never started costs nothing
+        const seconds = s.box ? Math.min(billedSeconds(closed - s.row.opened), s.maxSeconds) : 0;
+        const budget = BigInt(s.row.budget), paid = BigInt(seconds) * rateM > budget ? budget : BigInt(seconds) * rateM;
+        const receipt = signReceipt({
+          v: RECEIPT_V, mode: "cloud", session: id, account: s.row.account, worker: s.row.worker, image: s.box?.image ?? null,
+          opened: new Date(s.row.opened).toISOString(), closed: new Date(closed).toISOString(), seconds,
+          rate: fromMicro(rateM, 6) + ` ${currency}/s`, budget: fromMicro(budget, 6) + ` ${currency}`,
+          paid: fromMicro(paid, 6) + ` ${currency}`, refund: fromMicro(budget - paid, 6) + ` ${currency}`,
+          status, settlement: "ledger", execs: s.execs, output: "sha256:" + s.hash.digest("hex"),
+        }, key);
+        ledger.closeSession(id, { closed, seconds, paid, status, receipt: JSON.stringify(receipt) });
+        if (s.ckpt) clearCkpt(id);
+        if (s.box) { try { await runner.destroy(s.box); } catch (e) { log(`destroy ${id.slice(0, 10)}: ${e.message}`); } }
+        log(`close ${id.slice(0, 10)} ${status} ${seconds}s paid ${fromMicro(paid, 6)}`);
+        return receipt;
+      } finally { live.delete(id); }
     })();
     return s.closing;
   }
+  // timers close sessions on their own; nothing may escape from them as an unhandled rejection
+  const closeLater = (id, status) => safely(close(id, status), `close ${id.slice(0, 10)} (${status})`);
   // idle means no command running and none sent for idleSeconds; a long command keeps its session open until the budget ends
-  const touch = (s) => { clearTimeout(s.idle); s.idle = setTimeout(() => (s.running ? touch(s) : close(s.row.id, "idle_timeout")), idleSeconds * 1000); s.idle.unref?.(); };
+  const touch = (s) => { clearTimeout(s.idle); s.idle = setTimeout(() => (s.running ? touch(s) : closeLater(s.row.id, "idle_timeout")), idleSeconds * 1000); s.idle.unref?.(); };
 
-  // Sessions left open by a crash are closed without charge: the node can't prove how long they ran.
-  async function recover() {
-    const swept = await runner.sweep();
-    let n = 0;
-    for (const row of ledger.openSessions()) {
-      const receipt = signReceipt({ v: 1, mode: "cloud", session: row.id, account: row.account, worker: row.worker, image: null,
-        opened: new Date(row.opened).toISOString(), closed: new Date().toISOString(), seconds: 0,
-        rate: fromMicro(BigInt(row.rate), 6) + ` ${currency}/s`, budget: fromMicro(BigInt(row.budget), 6) + ` ${currency}`,
-        paid: `0.000000 ${currency}`, refund: fromMicro(BigInt(row.budget), 6) + ` ${currency}`, status: "interrupted", settlement: "ledger",
-        execs: [], output: null }, key);
-      ledger.closeSession(row.id, { closed: Date.now(), seconds: 0, paid: 0n, status: "interrupted", receipt: JSON.stringify(receipt) });
-      n++;
+  // every few seconds the seconds used by each open session are saved; after a crash they are charged, not given away
+  const checkpoint = () => {
+    for (const [id, s] of live) {
+      if (s.closing || !s.box) continue;
+      try { ledger.setMeta(ckptKey(id), Math.min(billedSeconds(Date.now() - s.row.opened), s.maxSeconds)); s.ckpt = true; }
+      catch (e) { log("checkpoint: " + e.message); }
     }
-    return { swept, refunded: n };
+  };
+  const ckptTimer = checkpointMs ? setInterval(checkpoint, checkpointMs) : null; ckptTimer?.unref?.();
+
+  // Sessions left open by a crash: charged the seconds of their last checkpoint (0 if they had none), the rest refunded.
+  async function recover() {
+    let swept = 0;
+    try { swept = await runner.sweep(); } catch (e) { log("sweep: " + e.message); }
+    let n = 0, charged = 0;
+    for (const row of ledger.openSessions()) {
+      if (live.has(row.id)) continue;
+      const rateR = BigInt(row.rate), budget = BigInt(row.budget);
+      const cap = rateR > 0n ? Number(budget / rateR) : 0;
+      const seconds = Math.max(0, Math.min(Math.floor(Number(ledger.meta(ckptKey(row.id)) || 0)) || 0, cap));
+      const paid = BigInt(seconds) * rateR > budget ? budget : BigInt(seconds) * rateR;
+      const receipt = signReceipt({ v: RECEIPT_V, mode: "cloud", session: row.id, account: row.account, worker: row.worker, image: null,
+        opened: new Date(row.opened).toISOString(), closed: new Date().toISOString(), seconds,
+        rate: fromMicro(rateR, 6) + ` ${currency}/s`, budget: fromMicro(budget, 6) + ` ${currency}`,
+        paid: fromMicro(paid, 6) + ` ${currency}`, refund: fromMicro(budget - paid, 6) + ` ${currency}`, status: "interrupted", settlement: "ledger",
+        execs: [], output: null }, key);
+      ledger.closeSession(row.id, { closed: Date.now(), seconds, paid, status: "interrupted", receipt: JSON.stringify(receipt) });
+      clearCkpt(row.id);
+      n++; if (paid > 0n) charged++;
+    }
+    return { swept, refunded: n, charged };
   }
 
   // free trial: a new account's first visit credits a small budget once, so anyone can run a real cloud session before funding
   // the salt that hides client addresses is kept in the ledger, so the per-address limit survives a restart
   const salt = ledger.meta("trial_salt") ?? (() => { const v = randomBytes(16).toString("hex"); ledger.setMeta("trial_salt", v); return v; })();
+  // returns { got, reason }: reason says why an eligible new account got nothing (network_limit / daily_pool_empty)
   const grant = (acct, req) => {
-    if (!trial || acct.balance > 0n || acct.free > 0n || acct.held > 0n) return 0n;
-    const client = createHash("sha256").update(salt + clientOf(req)).digest("hex").slice(0, 16);
+    if (!trial || acct.balance > 0n || acct.free > 0n || acct.held > 0n) return { got: 0n, reason: null };
+    const client = createHash("sha256").update(salt + clientKey(clientOf(req))).digest("hex").slice(0, 16);
     const got = ledger.trial(acct.id, trial.amount, client, trial);
-    if (got) log(`trial ${fromMicro(got, 6)} to ${acct.id.slice(0, 10)}`);
-    return got;
+    if (got) { log(`trial ${fromMicro(got, 6)} to ${acct.id.slice(0, 10)}`); return { got, reason: null }; }
+    // needs ledger.trialStatus(id, amount, client, opts) -> "given" | "network_limit" | "daily_pool_empty" | null
+    let reason = null;
+    try { if (typeof ledger.trialStatus === "function") reason = ledger.trialStatus(acct.id, trial.amount, client, trial) || null; } catch {}
+    return { got: 0n, reason: reason === "given" ? null : reason };
   };
 
   // Opens a sandbox session for an account: checks, holds the budget (free credit first), starts the box and its timers.
-  async function openFor({ account, worker, budget, source }) {
+  async function openFor({ account, worker, budget, source, maxSeconds: cap = 0 }) {
     if (budget < minBudgetM) throw http(400, `budget is below the minimum of ${fromMicro(minBudgetM, 6)} ${currency}`);
     if (budget > maxBudgetM) throw http(400, `budget is above the maximum of ${fromMicro(maxBudgetM, 6)} ${currency} per session`);
     if (!Object.hasOwn(runner.images, worker)) throw http(400, `unknown worker "${worker}" (have: ${Object.keys(runner.images).join(", ")})`);
     if (live.size >= maxSessions) throw http(503, "this node is full, try again shortly");
     // scheduled runs get one slot of their own, so a schedule never fails because you are running something by hand
     if (ledger.countOpen(account) >= maxPerAccount + (source === "sched" ? 1 : 0)) throw http(429, maxPerAccount === 1 ? "you already have a session open; close it first (one per account)" : `at most ${maxPerAccount} open sessions per account`);
+    if (minFreeGb > 0 && typeof runner.freeBytes === "function") {
+      const free = await runner.freeBytes().catch(() => Infinity);
+      if (free < minFreeGb * 1024 ** 3) { log(`refusing a session: ${Math.round(free / 1048576)} MB free on the data disk`); throw http(503, "this node is low on disk space, try again later"); }
+    }
     const id = "0x" + randomBytes(32).toString("hex");
-    const maxSeconds = Number(budget / rateM);
+    const byBudget = Number(budget / rateM), maxSeconds = cap > 0 ? Math.min(byBudget, cap) : byBudget;
     const row = ledger.openSession({ id, account, worker, rate: rateM, budget, opened: Date.now(), source, dailyCap: dailyCapM });
     const s = { row, box: null, execs: [], hash: createHash("sha256"), running: null, maxSeconds };
     live.set(id, s);
     try { s.box = await runner.create(id, worker); }
-    catch (e) { await close(id, "failed"); throw http(e.status ?? 500, "could not start the sandbox: " + e.message); }
+    catch (e) { await close(id, "failed").catch(() => {}); throw http(e.status ?? 500, "could not start the sandbox: " + e.message); }
     // the clock started when the funds were held; the sandbox start-up is billed like any other second
-    s.expiry = setTimeout(() => close(id, "budget_exhausted"), Math.max(0, row.opened + maxSeconds * 1000 - Date.now())); s.expiry.unref?.();
+    s.expiry = setTimeout(() => closeLater(id, maxSeconds < byBudget ? "time_limit" : "budget_exhausted"), Math.max(0, row.opened + maxSeconds * 1000 - Date.now())); s.expiry.unref?.();
+    // disk quota: /work and /tmp both live in the box dir; bwrap 0.4 has no size limits, so the node polls and closes
+    if (diskBytes && typeof runner.diskUsage === "function") {
+      s.disk = setInterval(async () => {
+        if (s.diskBusy || s.closing) return;
+        s.diskBusy = true;
+        try { const used = await runner.diskUsage(s.box); if (used > diskBytes) { log(`disk limit ${id.slice(0, 10)}: ${used} bytes`); closeLater(id, "disk_limit"); } }
+        catch (e) { log("disk usage: " + e.message); }
+        finally { s.diskBusy = false; }
+      }, diskPollMs);
+      s.disk.unref?.();
+    }
     touch(s);
     log(`open ${id.slice(0, 10)} ${worker} ${source} budget ${fromMicro(budget, 6)} acct ${account.slice(0, 10)}`);
     return { s };
   }
 
+  /** Closes every open session of an account (e.g. its refund was requested), charging the seconds used like a normal close. */
+  async function closeAccount(account) {
+    const ids = [...live].filter(([, s]) => s.row.account === account).map(([id]) => id);
+    await Promise.all(ids.map((id) => close(id, "account_closed").catch((e) => log(`closeAccount ${id.slice(0, 10)}: ${e.message}`))));
+  }
+
   // ---------- scheduler: agents that run on their own, each run a normal metered session with its own receipt ----------
   const nextMidnight = () => { const d = new Date(); d.setUTCHours(24, 0, 0, 0); return d.getTime(); };
-  let ticking = false;
+  const inFlight = new Map(); // schedule id -> its running promise
   async function runSchedule(sc) {
     const now = Date.now(), day = new Date().toISOString().slice(0, 10);
     if (sc.until_at && now >= sc.until_at) { ledger.setScheduleState(sc.id, "done", "watch window ended", now); return; }
@@ -114,7 +192,7 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
     if (spent + budget > BigInt(sc.cap)) { ledger.setScheduleState(sc.id, "running", "daily cost cap reached, resumes 00:00 UTC", nextMidnight()); return; }
     const next = Math.max(now + 5_000, sc.next_at + sc.every_min * 60_000);
     let s;
-    try { ({ s } = await openFor({ account: sc.account, worker: sc.worker, budget, source: "sched" })); }
+    try { ({ s } = await openFor({ account: sc.account, worker: sc.worker, budget, source: "sched", maxSeconds: schedMaxSeconds })); }
     catch (e) {
       if (e.status === 402 || e.status === 423 || e.status === 404) ledger.setScheduleState(sc.id, "stopped", e.status === 423 ? "refund pending" : e.message.startsWith("daily") ? "daily vault cap reached" : "vault balance empty", now);
       else ledger.setScheduleState(sc.id, "running", "node busy, retrying", now + 60_000);
@@ -123,18 +201,32 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
     const id = s.row.id;
     try {
       s.running = runner.exec(s.box, sc.cmd, { onData: (k, b) => s.hash.update(b) });
-      const r = await s.running.done; s.running = null; s.execs.push({ cmd: sc.cmd.slice(0, 200), code: r.code, signal: r.signal });
+      const r = await s.running.done; s.running = null; s.execs.push({ sha256: cmdHash(sc.cmd), code: r.code, signal: r.signal });
     } catch (e) { s.running = null; log("schedule exec: " + e.message); }
-    const receipt = await close(id, "completed");
+    // the run may already have been closed by its time or budget limit: then its receipt is in the ledger
+    const receipt = (await close(id, "completed").catch((e) => { log("schedule close: " + e.message); })) ?? JSON.parse(ledger.session(id)?.receipt || "null");
     const paid = toMicro(String(receipt?.paid || "0").split(" ")[0]);
     const { spent: sp } = ledger.scheduleRan(sc, { session: id, paid, nextAt: next });
     if (sp + budget > BigInt(sc.cap)) ledger.setScheduleState(sc.id, "running", "daily cost cap reached, resumes 00:00 UTC", nextMidnight());
     else if (sc.why) ledger.setScheduleState(sc.id, "running", null, next);
   }
-  async function tick() {
-    if (ticking) return; ticking = true;
-    try { for (const sc of ledger.dueSchedules(4)) { if (live.size >= maxSessions - 1) break; await runSchedule(sc).catch((e) => log("schedule: " + e.message)); } }
-    finally { ticking = false; }
+  // Starts due schedules side by side (up to schedConcurrency at once, always leaving one slot for people), without
+  // waiting for runs started by an earlier tick: a long run no longer holds up every other schedule.
+  // Resolves when the runs this tick started have finished (tests await it).
+  function tick() {
+    const started = [];
+    const room = Math.max(0, schedConcurrency - inFlight.size);
+    if (room) {
+      let due = [];
+      try { due = ledger.dueSchedules(room + inFlight.size + 4); } catch (e) { log("schedule: " + e.message); }
+      for (const sc of due) {
+        if (started.length >= room || live.size >= maxSessions - 1) break;
+        if (inFlight.has(sc.id)) continue;
+        const p = runSchedule(sc).catch((e) => log("schedule: " + e.message)).finally(() => inFlight.delete(sc.id));
+        inFlight.set(sc.id, p); started.push(p);
+      }
+    }
+    return Promise.all(started).then(() => {});
   }
   const schedTimer = schedulerTick ? setInterval(tick, schedulerTick) : null; schedTimer?.unref?.();
 
@@ -153,7 +245,8 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
   const routes = [
     ["GET", /^\/v1\/node$/, false, async () => ({ node: { id: key.id, pub: key.pub }, rate: fromMicro(rateM, 6), currency, deposit,
       unit: "second", workers: Object.keys(runner.images), runner: runner.kind, sandbox: runner.runtime === "runsc" ? "gvisor" : (runner.runtime || runner.kind), minBudget: fromMicro(minBudgetM, 6), maxBudget: fromMicro(maxBudgetM, 6),
-      idleSeconds, settlement: "ledger", access: allowed ? "private" : "public",
+      idleSeconds, settlement: "ledger", access: allowed ? "private" : "public", receipts: { v: RECEIPT_V, commands: "sha256" },
+      limits: { diskMb: diskBytes ? diskMb : null, schedMaxSeconds, seccomp: runner.kind === "docker" ? "docker-default" : runner.seccomp ? "on" : "off", cgroups: runner.kind === "docker" ? "docker" : runner.cgroups || null },
       trial: trial ? { amount: fromMicro(trial.amount, 6), note: "credited once to a new account on its first request" } : null })],
 
     ["GET", /^\/v1\/stats$/, false, async () => {
@@ -169,9 +262,9 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
 
     ["GET", /^\/v1\/account$/, true, async ({ who, req }) => {
       let a = ledger.ensure(who.account, who.pub);
-      const trialed = grant(a, req); if (trialed) a = ledger.account(a.id);
+      const { got: trialed, reason: trialReason } = grant(a, req); if (trialed) a = ledger.account(a.id);
       return { account: a.id, currency, balance: fromMicro(a.balance, 6), free: fromMicro(a.free, 6), held: fromMicro(a.held, 6), unsettled: fromMicro(a.unsettled, 6),
-        refundPending: a.frozen, wallet: a.wallet || null, rate: fromMicro(rateM, 6), trial: trialed ? fromMicro(trialed, 6) : null,
+        refundPending: a.frozen, wallet: a.wallet || null, rate: fromMicro(rateM, 6), trial: trialed ? fromMicro(trialed, 6) : null, trialReason,
         deposits: ledger.deposits(a.id, 10).map((d) => ({ amount: fromMicro(BigInt(d.amount), 6), tx: d.tx, block: d.block, at: new Date(d.at).toISOString() })), sessions: ledger.sessions(a.id, 10)
         .map((s) => ({ ...s, paid: s.paid == null ? null : fromMicro(BigInt(s.paid), 6) })) };
     }],
@@ -183,7 +276,7 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
       catch (e) { throw http(400, e.message); }
       const acct = ledger.ensure(who.account, who.pub);
       grant(acct, req);
-      const { s } = await openFor({ account: acct.id, worker: String(body.worker ?? "shell"), budget, source: String(body.source || "api").slice(0, 12) });
+      const { s } = await openFor({ account: acct.id, worker: String(body.worker ?? "shell"), budget, source: SOURCES.has(String(body.source)) ? String(body.source) : "api" });
       return { session: s.row.id, currency, worker: s.row.worker, image: s.box.image, rate: fromMicro(rateM, 6), budget: fromMicro(budget, 6), maxSeconds: s.maxSeconds,
         opened: new Date(s.row.opened).toISOString(), node: key.id };
     }],
@@ -209,7 +302,7 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
       res.on("close", () => { if (!res.writableFinished) s.running?.kill(); });
       const r = await s.running.done;
       s.running = null;
-      s.execs.push({ cmd, code: r.code, signal: r.signal });
+      s.execs.push({ sha256: cmdHash(cmd), code: r.code, signal: r.signal });
       touch(s);
       send({ t: "exit", code: r.code, signal: r.signal, ms: Date.now() - t0, ...(s.closing || !live.has(m[1]) ? { closed: true } : {}) });
       res.end();
@@ -303,8 +396,10 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
 
   // per-address request budget. Behind the local reverse proxy every request comes from loopback,
   // so the first X-Forwarded-For hop is used then, and only then.
-  const hits = new Map();
-  const sweep = setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (v.reset < now) hits.delete(k); }, 60_000); sweep.unref();
+  // keyed by clientKey (IPv6 by /64), pruned every minute and whenever it grows past MAX_HITS
+  const hits = new Map(), MAX_HITS = 50_000;
+  const prune = () => { const now = Date.now(); for (const [k, v] of hits) if (v.reset < now) hits.delete(k); };
+  const sweep = setInterval(prune, 60_000); sweep.unref();
   const clientOf = (req) => {
     const ra = req.socket.remoteAddress || "";
     const loop = ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1";
@@ -313,9 +408,12 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
   };
   const limited = (req) => {
     if (!rateLimit) return false;
-    const k = clientOf(req), now = Date.now();
+    const k = clientKey(clientOf(req)), now = Date.now();
     let h = hits.get(k);
-    if (!h || h.reset < now) { h = { n: 0, reset: now + 60_000 }; hits.set(k, h); }
+    if (!h || h.reset < now) {
+      if (hits.size >= MAX_HITS) { prune(); if (hits.size >= MAX_HITS) hits.delete(hits.keys().next().value); }
+      h = { n: 0, reset: now + 60_000 }; hits.set(k, h);
+    }
     return ++h.n > rateLimit;
   };
 
@@ -345,7 +443,11 @@ export function createApp({ ledger, runner, key, trial = null, rate = "0.0004", 
   server.requestTimeout = 0; // exec streams can run as long as the session's budget allows
   server.headersTimeout = 15_000;
 
-  return { server, recover, close, live, tick, openFor, async shutdown() { clearInterval(schedTimer); for (const id of [...live.keys()]) await close(id, "node_shutdown"); } };
+  return { server, recover, close, closeAccount, checkpoint, live, tick, openFor,
+    async shutdown() {
+      clearInterval(schedTimer); clearInterval(ckptTimer); clearInterval(sweep);
+      for (const id of [...live.keys()]) await close(id, "node_shutdown").catch((e) => log("shutdown: " + e.message));
+    } };
 }
 
 const STREAMED = Symbol("streamed");

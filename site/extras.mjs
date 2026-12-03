@@ -79,7 +79,7 @@ export function createExtras({ token, dataDir, env = process.env }) {
 
   // ---------- holders: link once, free seconds every day automatically ----------
   // A wallet signs one free message linking it to an ORION account. Every hour the site reads each linked wallet's
-  // $ORION balance and asks the node to set that account's free seconds for today by tier (once per UTC day).
+  // $ORION balance (see countedBalance) and asks the node to set that account's free seconds for today by tier (once per UTC day, once per wallet).
   const TIERS = (() => { try { return JSON.parse(env.HOLDER_TIERS); } catch { return [
     { n: "Bronze", min: 250000, seconds: 60 }, { n: "Silver", min: 1000000, seconds: 300 }, { n: "Gold", min: 5000000, seconds: 1200 }]; } })();
   const RATE = Number(env.ORION_RATE || 0.0004);
@@ -102,11 +102,42 @@ Time: ${ts}`;
     const erc = new ethers.Contract(ca, ["function balanceOf(address) view returns (uint256)"], provider);
     return Number(ethers.formatUnits(await erc.balanceOf(wallet), 18));
   }
+  // The daily tier counts the SMALLER of the wallet's balance now and its balance at the first block of the UTC day.
+  // At that snapshot every token sits in exactly one wallet, so moving the same tokens to other wallets during the day
+  // earns nothing more (and a reading taken at a single moment cannot be gamed by a flash buy). Tokens bought today count
+  // from tomorrow. The node also grants once per wallet per UTC day whatever account the wallet is linked to.
+  const DAY = () => new Date().toISOString().slice(0, 10);
+  let snap = read("holder-snap.json", { day: null, block: null });
+  async function dayStartBlock(day) {
+    if (snap.day === day && snap.block != null) return snap.block;
+    const t0 = Date.parse(day + "T00:00:00Z") / 1000;
+    const ts = async (n) => Number((await provider.getBlock(n)).timestamp);
+    let hi = await provider.getBlockNumber();
+    if ((await ts(hi)) < t0) throw new Error("the chain head is older than the start of the day");
+    let step = 50_000, lo = Math.max(0, hi - step);
+    while (lo > 0 && (await ts(lo)) >= t0) { hi = lo; step *= 2; lo = Math.max(0, hi - step); }
+    if (lo === 0 && (await ts(0)) >= t0) hi = 0;
+    else while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); if ((await ts(mid)) >= t0) hi = mid; else lo = mid; }
+    snap = { day, block: hi }; write("holder-snap.json", snap);
+    return hi;
+  }
+  /** Balance that counts for today's tier: min(now, at the day's first block). Null when the snapshot cannot be read. */
+  async function countedBalance(wallet) {
+    const now = await balanceOf(wallet);
+    try {
+      const ca = token.config().ca, block = await dayStartBlock(DAY());
+      const erc = new ethers.Contract(ca, ["function balanceOf(address) view returns (uint256)"], provider);
+      const then = Number(ethers.formatUnits(await erc.balanceOf(wallet, { blockTag: block }), 18));
+      return { now, counted: Math.min(now, then) };
+    } catch (e) { return { now, counted: null, why: e.shortMessage || e.message }; }
+  }
   async function grant(wallet, account) {
-    const bal = await balanceOf(wallet), t = tierOf(bal);
-    if (!t) return { tier: null, holding: Math.floor(bal), credited: "0.000000" };
-    const r = await node("/v1/internal/holder", { account, amount: (t.seconds * RATE).toFixed(6), note: t.n.toLowerCase() + " " + wallet.slice(0, 10) });
-    return { tier: t.n, seconds: t.seconds, holding: Math.floor(bal), credited: r.credited };
+    const { now, counted, why } = await countedBalance(wallet);
+    if (counted == null) return { tier: null, holding: Math.floor(now), credited: "0.000000", note: "The day's balance snapshot could not be read; holder seconds are retried within the hour." };
+    const t = tierOf(counted);
+    if (!t) return { tier: null, holding: Math.floor(now), counted: Math.floor(counted), credited: "0.000000" };
+    const r = await node("/v1/internal/holder", { account, wallet, amount: (t.seconds * RATE).toFixed(6), note: t.n.toLowerCase() + " " + wallet.slice(0, 10) });
+    return { tier: t.n, seconds: t.seconds, holding: Math.floor(now), counted: Math.floor(counted), credited: r.credited };
   }
   async function tier(wallet) {
     wallet = String(wallet || "").toLowerCase();
@@ -134,5 +165,5 @@ Time: ${ts}`;
   }
   if (env.HOLDER_SWEEP !== "0") { setInterval(sweep, 60 * 60_000).unref(); setTimeout(sweep, 20_000).unref(); }
 
-  return { burns, holderConfig, holderMessage: message, link, tier, sweep };
+  return { burns, holderConfig, holderMessage: message, link, tier, sweep, countedBalance, dayStartBlock };
 }

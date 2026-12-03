@@ -42,8 +42,8 @@ export function client(url = process.env.ORION_CLOUD, { dir = home() } = {}) {
       jsonCall("POST", "/v1/schedules", { cmd, worker, name, every, ...(until ? { until } : {}), budget: String(budget), cap: String(cap) }),
     scheduleAction: (id, action) => jsonCall("POST", `/v1/schedules/${id}/${action}`),
     receipt: async (session) => (await fetch(base + "/v1/receipts/" + session)).json(),
-    async open({ worker = "shell", budget, seconds, onTick } = {}) {
-      const s = await jsonCall("POST", "/v1/sessions", { worker, ...(budget != null ? { budget: String(budget) } : {}), ...(seconds != null ? { seconds } : {}) });
+    async open({ worker = "shell", budget, seconds, source, onTick } = {}) {
+      const s = await jsonCall("POST", "/v1/sessions", { worker, ...(budget != null ? { budget: String(budget) } : {}), ...(seconds != null ? { seconds } : {}), ...(source ? { source } : {}) });
       const opened = Date.parse(s.opened);
       const tick = onTick && setInterval(() => {
         const sec = Math.min(Math.max(1, Math.ceil((Date.now() - opened) / 1000)), s.maxSeconds);
@@ -78,6 +78,8 @@ export function client(url = process.env.ORION_CLOUD, { dir = home() } = {}) {
           const { receipt: r } = await jsonCall("POST", `/v1/sessions/${s.session}/stop`);
           if (!verifyReceipt(r).ok) throw new Error("the node returned a receipt that does not verify");
           if (r.node.id !== s.node) throw new Error("the receipt was signed by a different node than the one that opened the session");
+          if (r.session !== s.session) throw new Error("the node returned the receipt of a different session");
+          if (micro(r.paid) > micro(s.budget)) throw new Error(`the receipt charges ${r.paid}, more than the session budget of ${s.budget}`);
           const rdir = join(dir, "receipts"); mkdirSync(rdir, { recursive: true });
           const file = join(rdir, r.session + ".json");
           writeFileSync(file, JSON.stringify(r, null, 2) + "\n");
@@ -89,4 +91,6 @@ export function client(url = process.env.ORION_CLOUD, { dir = home() } = {}) {
   };
 }
 
+// "0.001200 USDG" -> 1200n (micro units); anything unreadable counts as more than any budget
+const micro = (v) => { const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(String(v ?? "").trim().split(" ")[0]); return m ? BigInt(m[1]) * 1_000_000n + BigInt((m[2] || "").padEnd(6, "0")) : 1n << 128n; };
 const shq = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : "'" + String(a).replace(/'/g, "'\\''") + "'");

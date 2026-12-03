@@ -23,7 +23,7 @@ async function signed(method,path,obj,signal){const k=await loadKey(),body=obj?J
  const m=[method,path,ts,nonce,hex(await crypto.subtle.digest('SHA-256',enc.encode(body)))].join('\n');
  const sig=b64(await crypto.subtle.sign('Ed25519',k.priv,enc.encode(m)));
  return fetch(CFG.node+path,{method,signal,body:body||undefined,headers:{'content-type':'application/json','x-orion-key':k.pub,'x-orion-ts':ts,'x-orion-nonce':nonce,'x-orion-sig':sig}})}
-const sapi=async(method,path,obj)=>{const r=await signed(method,path,obj);const j=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error(j.error||('HTTP '+r.status)),{status:r.status});return j};
+const sapi=async(method,path,obj)=>{const r=await signed(method,path,obj);const j=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error(j.error||('HTTP '+r.status)),{status:r.status,data:j});return j};
 
 /* ---------- receipts: real ed25519 over canonical JSON (same check as `orion verify`) ---------- */
 const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
@@ -33,7 +33,7 @@ async function verify(r){if(!r||typeof r!=='object'||!r.sig||!r.node||!r.node.pu
   const{sig,file,...body}=r;const key=await crypto.subtle.importKey('spki',der,{name:'Ed25519'},false,['verify']);
   const ok=await crypto.subtle.verify({name:'Ed25519'},key,unb64(sig),enc.encode(canon(body)));
   if(!ok)return{ok:false,reason:'signature does not match these fields'};
-  return{ok:true,ours:!!(NODE&&NODE.node&&NODE.node.id===r.node.id)}}catch(e){return{ok:false,reason:e&&e.name==='NotSupportedError'?'this browser cannot check ed25519; use npx '+CFG.npm+' verify':'malformed key or signature'}}}
+  return{ok:true,ours:!!(NODE&&NODE.node&&NODE.node.id===r.node.id)}}catch(e){return{ok:false,reason:e&&e.name==='NotSupportedError'?'this browser cannot check ed25519'+(NPM_LIVE?'; use npx '+CFG.npm+' verify':''):'malformed key or signature'}}}
 const rcache=new Map();
 async function receipt(id){if(rcache.has(id))return rcache.get(id);const r=await api(CFG.node+'/v1/receipts/'+id);rcache.set(id,r);return r}
 const usd=s=>Number(String(s||'0').split(' ')[0]);
@@ -75,11 +75,14 @@ async function showRun(r){
  if(sig){const sd=document.createElement('div');sd.innerHTML='<span>'+esc(sig.slice(0,64))+'</span><b>✓ valid</b>';sigs.append(sd);while(sigs.children.length>7)sigs.firstChild.remove();setTimeout(()=>sd.classList.add('v'),500)}
  const T=[...tl.children],x=T[ci%T.length];x.className='n';x.style.height=(20+Math.min(60,r.seconds*2))+'%';setTimeout(()=>x.className='',700);
  doFlare()}
+// zero stays a dash: before launch the preview shows no numbers instead of a row of zeros
+const nz=(v,s)=>Number(String(v??0).replace(/,/g,''))>0?String(s??v):'—';
 function paintStats(st){if(!st)return;
- const K=[['#sk-bal',st.deposited],['#sk-free',st.holders],['#sk-runs',st.today?st.today.sessions:0],['#sk-burn',S.burned.toLocaleString()]];
+ const runs=st.today?st.today.sessions:0,K=[['#sk-bal',nz(st.deposited)],['#sk-free',nz(st.holders)],['#sk-runs',nz(runs)],['#sk-burn',nz(S.burned,S.burned.toLocaleString())]];
  for(const[q,v]of K){const e=$(q);if(e&&e.textContent!==String(v)){e.textContent=v;bump(e,'fl')}}
- $('#bvb').textContent=fmt(Number(st.deposited||0),2);$('#bburn').textContent=S.burned.toLocaleString();
- $('#btls').textContent=st.schedules+' running';$('#bhv').textContent=st.holders;$('#bhr').style.strokeDashoffset=314*(1-Math.min(1,st.holders/50))}
+ const any=K.some(([,v])=>v!=='—'),tg=$('#sk-tag');if(tg){tg.className='tag '+(any?'live ok':'');tg.innerHTML=any?'<span class="dot"></span>live':'preview · pre-launch'}
+ $('#bvb').textContent=nz(st.deposited,fmt(Number(st.deposited||0),2));$('#bburn').textContent=nz(S.burned,S.burned.toLocaleString());
+ $('#btls').textContent=st.schedules+' running';$('#bhv').textContent=nz(st.holders);$('#bhr').style.strokeDashoffset=314*(1-Math.min(1,st.holders/50))}
 async function poll(){const st=await loadStats();if(!st){$('#tv').textContent='node unreachable, retrying…';return}
  paintStats(st);const fresh=(st.recent||[]).filter(r=>!seen.has(r.session)).reverse();
  if(firstPoll){fresh.slice(-6).forEach(r=>seen.add(r.session));fresh.slice(0,-6).forEach(r=>seen.add(r.session));firstPoll=false;

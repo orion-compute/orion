@@ -2,13 +2,16 @@
 // sandbox by the second, run code in it, and get back the output with a signed, verified receipt.
 // Transport: stdio, newline-delimited JSON-RPC 2.0. No dependencies. stdout carries protocol messages only.
 //
-//   orion mcp [--cloud <url>] [--max-budget 0.10]
+//   orion mcp [--cloud <url>] [--max-budget 0.10] [--max-daily 0.10] [--allow-path <dir>]... [--allow-dotfiles]
 //
 // The account is the local ed25519 key in ORION_HOME (~/.orion), the same one the CLI uses.
 // --max-budget caps what a single tool call may hold, so an agent cannot spend more than you allow per run.
+// --max-daily caps the daily spend of any schedule the agent creates (default: the --max-budget value).
+// Files the agent uploads with local_path must be inside the directory the server was started in (or an --allow-path
+// directory), never inside ORION_HOME, and not dotfiles (.env, .ssh, .git...) unless --allow-dotfiles is given.
 import { createInterface } from "node:readline";
-import { readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { readFileSync, writeFileSync, mkdirSync, statSync, realpathSync } from "node:fs";
+import { join, dirname, resolve, relative, isAbsolute, sep } from "node:path";
 import { client, DEFAULT_CLOUD, scanUrl } from "./cloud.js";
 import { verifyReceipt, home } from "./receipt.js";
 import { receipts, quote, toMicro, fromMicro, DEFAULT_RATE } from "./index.js";
@@ -21,18 +24,19 @@ const INLINE_TEXT = 64 * 1024; // output files up to this size come back inline 
 const CHUNK = 5700; // raw bytes per upload exec; base64 plus the command stays under the node's 8192-character limit
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-const INSTRUCTIONS = `Orion rents a sealed sandbox by the second (no network, no home directory) and pays for it in USDG from this machine's Orion account.
+const idleText = (sec) => (sec > 0 ? (sec % 60 === 0 ? `${sec / 60} idle minute${sec === 60 ? "" : "s"}` : `${sec} idle seconds`) : "a few idle minutes");
+export const instructions = (idleSeconds) => `Orion rents a sealed sandbox by the second (no network, no home directory) and pays for it in USDG from this machine's Orion account.
 Use orion_run for a one-shot job: code or a command, optional input files, optional output files to bring back, one receipt.
-For multi-step work (install, run, inspect, run again) use orion_session_open, then orion_exec as many times as needed (files in /work persist between calls), then orion_session_close. A session is billed for every second it is open, including time between calls, so close it as soon as you are done; the node closes it after 2 idle minutes.
+For multi-step work (install, run, inspect, run again) use orion_session_open, then orion_exec as many times as needed (files in /work persist between calls), then orion_session_close. A session is billed for every second it is open, including time between calls, so close it as soon as you are done; the node closes it after ${idleText(idleSeconds)}.
 Every run returns stdout, stderr, the exit code, the seconds billed, the amount paid and refunded, and a receipt that has already been verified.
 Check orion_account first if a run fails for lack of balance. New accounts start with a small free trial.
-To keep working while the user is away, orion_schedule runs a command every N minutes (or until a time) on the node, each run metered and receipted, stopping at the daily cap. orion_schedules shows them; orion_schedule_action pauses, resumes or deletes one.`;
+To keep working while the user is away, orion_schedule runs a command every N minutes (or until a time) on the node, each run metered and receipted, stopping at the daily cap. Schedules live on the node: they keep running after this client exits, until paused or deleted, until their end time, or each day until their daily cap. orion_schedules shows them; orion_schedule_action pauses, resumes or deletes one.`;
 
 const shq = (a) => "'" + String(a).replace(/'/g, "'\\''") + "'";
 const cut = (s) => (s.length > OUT_LIMIT ? s.slice(0, OUT_LIMIT) + `\n[... ${s.length - OUT_LIMIT} more characters not shown]` : s);
 const amt = (s) => String(s).split(" ")[0];
 
-const FILES_IN = { type: "array", description: "Files to place in /work before running. Each item gives a relative path and either text content or a local_path on this machine. 512 KB in total.",
+const FILES_IN = { type: "array", description: "Files to place in /work before running. Each item gives a relative path and either text content or a local_path on this machine (inside the directory this server runs in; no dotfiles such as .env). 512 KB in total.",
   items: { type: "object", properties: { path: { type: "string", description: "Relative path inside /work, e.g. data/input.csv" }, content: { type: "string", description: "Text content of the file." }, local_path: { type: "string", description: "A file on this machine to upload instead of content." } }, required: ["path"], additionalProperties: false } };
 const FILES_OUT = { type: "array", items: { type: "string" }, description: "Relative paths in /work to bring back after the run, e.g. [\"out/chart.png\"]. Saved under ~/.orion/files/<session>/; text files up to 64 KB are also returned inline. 2 MB per file." };
 const CODE = { type: "string", description: "Source code to run. Runs with python3 for worker python, node for worker node, sh for worker shell. Long code is uploaded as a file first." };
@@ -60,7 +64,7 @@ export const TOOLS = [
   {
     name: "orion_session_open",
     title: "Open a sandbox session",
-    description: "Open a sealed sandbox that stays up across several orion_exec calls, with /work kept between them. Billed per second while open, idle sessions close after 2 minutes. Returns the session id.",
+    description: "Open a sealed sandbox that stays up across several orion_exec calls, with /work kept between them. Billed per second while open; the node closes idle sessions after a few minutes (orion_account shows the exact time). Returns the session id.",
     inputSchema: { type: "object", properties: { worker: { type: "string", enum: ["python", "node", "shell"], description: "Sandbox image. Defaults to python." }, budget: BUDGET }, additionalProperties: false },
     annotations: { title: "Open a sandbox session", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
@@ -102,7 +106,7 @@ export const TOOLS = [
   {
     name: "orion_schedule",
     title: "Schedule an agent",
-    description: "Run a shell command on the node on a schedule: every N minutes, optionally only until a given time. Each run is a sealed, metered session with its own signed receipt. The schedule stops for the day at the daily cap and resumes at 00:00 UTC. Use the files the command needs inline (e.g. python3 -c '...'); the sandbox has no network.",
+    description: "Run a shell command on the node on a schedule: every N minutes, optionally only until a given time. Each run is a sealed, metered session with its own signed receipt, paid from this account. The schedule KEEPS RUNNING on the node after this MCP client exits, until it is paused or deleted (orion_schedule_action) or its end time passes. It stops for the day at the daily cap and resumes at 00:00 UTC; the daily cap may not exceed this server's --max-daily setting. Use the files the command needs inline (e.g. python3 -c '...'); the sandbox has no network.",
     inputSchema: { type: "object", properties: {
       command: { type: "string", description: "Shell command run each time, from /work." },
       worker: { type: "string", enum: ["shell", "python", "node"], description: "Defaults to shell." },
@@ -110,7 +114,7 @@ export const TOOLS = [
       every_minutes: { type: "integer", minimum: 1, maximum: 1440, description: "Minutes between runs. Defaults to 10." },
       until: { type: "string", description: "Optional ISO time to stop, within 7 days, e.g. 2026-12-03T06:00:00Z." },
       budget: { type: "string", description: "USDG most one run may use. Defaults to 0.004 (10 s)." },
-      daily_cap: { type: "string", description: "USDG the schedule may spend per day. Defaults to 0.5." } },
+      daily_cap: { type: "string", description: "USDG the schedule may spend per day, every day until it is stopped. Defaults to (and may not exceed) this server's --max-daily." } },
       required: ["command"], additionalProperties: false },
     annotations: { title: "Schedule an agent", readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
@@ -138,9 +142,25 @@ export const TOOLS = [
 ];
 
 /** Tool implementations, separate from the transport so they can be tested directly. */
-export function tools({ url = process.env.ORION_CLOUD || DEFAULT_CLOUD, dir, maxBudget = process.env.ORION_MAX_BUDGET || "0.10" } = {}) {
+export function tools({ url = process.env.ORION_CLOUD || DEFAULT_CLOUD, dir, maxBudget = process.env.ORION_MAX_BUDGET || "0.10", maxDaily = process.env.ORION_MAX_DAILY || maxBudget,
+  cwd = process.cwd(), allowPaths = (process.env.ORION_MCP_ALLOW_PATHS || "").split(",").filter(Boolean), allowDotfiles = process.env.ORION_MCP_ALLOW_DOTFILES === "1" } = {}) {
   const c = client(url, dir ? { dir } : undefined);
-  const cap = toMicro(maxBudget);
+  const cap = toMicro(maxBudget), dailyMax = toMicro(String(maxDaily));
+  const realOr = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+  const roots = [cwd, ...allowPaths].map(realOr), secret = realOr(dir || home());
+  const inside = (p, root) => { const r = relative(root, p); return r === "" || (!r.startsWith("..") && !isAbsolute(r)) ? r : null; };
+  // local_path: resolved through symlinks, then it must sit inside an allowed root, outside ORION_HOME, and not be a dotfile
+  const localFile = (given) => {
+    const raw = String(given).replace(/^~(?=[\\/]|$)/, process.env.HOME || process.env.USERPROFILE || "");
+    let real;
+    try { real = realpathSync(resolve(cwd, raw)); } catch { throw new Error(`${given} does not exist.`); }
+    if (inside(real, secret) != null) throw new Error(`${given} is inside ORION_HOME (${secret}), which holds this machine's account key; it is never uploaded.`);
+    const rel = roots.map((r) => inside(real, r)).find((r) => r != null);
+    if (rel == null) throw new Error(`${given} is outside the directory this server runs in (${roots[0]}). Start it with --allow-path <dir> to allow another directory.`);
+    if (!allowDotfiles && rel.split(sep).some((seg) => seg.startsWith("."))) throw new Error(`${given} is a dotfile or inside a dot directory (e.g. .env, .ssh, .git); start the server with --allow-dotfiles to allow it.`);
+    if (!statSync(real).isFile()) throw new Error(`${given} is not a regular file.`);
+    return real;
+  };
   const ok = (text, data) => ({ content: [{ type: "text", text }], structuredContent: data, isError: false });
   const fail = (text) => ({ content: [{ type: "text", text }], isError: true });
 
@@ -160,7 +180,7 @@ export function tools({ url = process.env.ORION_CLOUD || DEFAULT_CLOUD, dir, max
     return x;
   };
   async function openSession(worker, budget) {
-    try { return await c.open({ worker, budget: budgetOf(budget) }); }
+    try { return await c.open({ worker, budget: budgetOf(budget), source: "mcp" }); }
     catch (e) {
       if (e.status === 402) throw new Error(`Not enough balance on ${c.url} for a ${budget} USDG budget. Account ${c.account}. Call orion_account to see the balance and how to fund it.`);
       if (e.status === 429 || e.status === 409) throw new Error(`The node refused a new session: ${e.message}. Close any open session first (orion_session_close).`);
@@ -172,7 +192,7 @@ export function tools({ url = process.env.ORION_CLOUD || DEFAULT_CLOUD, dir, max
       const path = safePath(f.path);
       let buf;
       if (f.local_path != null) {
-        const lp = resolve(String(f.local_path).replace(/^~(?=\/|$)/, process.env.HOME || ""));
+        const lp = localFile(f.local_path);
         if (statSync(lp).size > UP_LIMIT) throw new Error(`${f.local_path} is larger than ${UP_LIMIT / 1024} KB.`);
         buf = readFileSync(lp);
       } else if (f.content != null) buf = Buffer.from(String(f.content));
@@ -280,10 +300,11 @@ export function tools({ url = process.env.ORION_CLOUD || DEFAULT_CLOUD, dir, max
     try {
       const [a, n] = await Promise.all([c.balance(), c.node()]);
       const data = { account: a.account, node: n.node.id, url: c.url, balance: a.balance, held: a.held, trial: a.trial ?? null, currency: a.currency || "USDG",
-        rate: n.rate, workers: n.workers, max_budget_per_run: fromMicro(cap, 6), deposit: n.deposit ?? null };
+        rate: n.rate, workers: n.workers, idle_seconds: n.idleSeconds ?? null, max_budget_per_run: fromMicro(cap, 6), max_daily_per_schedule: fromMicro(dailyMax, 6), deposit: n.deposit ?? null };
       const lines = [`account ${a.account}`, `balance ${a.balance} USDG${a.held !== "0.000000" ? ` (${a.held} held by open sessions)` : ""}`,
         a.trial ? `free trial of ${a.trial} USDG added to this new account` : null,
-        `rate ${n.rate} USDG/s · workers ${n.workers.join(", ")} · cap per run ${fromMicro(cap, 6)} USDG`,
+        `rate ${n.rate} USDG/s · workers ${n.workers.join(", ")} · cap per run ${fromMicro(cap, 6)} USDG · schedules up to ${fromMicro(dailyMax, 6)} USDG/day`,
+        `idle sessions close after ${idleText(n.idleSeconds)}`,
         n.deposit ? `fund: send USDG to vault ${n.deposit.vault} on chain ${n.deposit.chainId} (${n.deposit.method}) for account ${a.account}` : null].filter(Boolean);
       return ok(lines.join("\n"), data);
     } catch (e) { return fail(`Could not reach ${c.url}: ${e.message}`); }
@@ -330,11 +351,16 @@ export function tools({ url = process.env.ORION_CLOUD || DEFAULT_CLOUD, dir, max
   }
 
   const closeAll = () => Promise.allSettled([...open.values()].map((o) => o.s.stop()));
-  async function schedule({ command, worker = "shell", name, every_minutes = 10, until, budget = "0.004", daily_cap = "0.5" }) {
+  async function schedule({ command, worker = "shell", name, every_minutes = 10, until, budget = "0.004", daily_cap }) {
     try {
       const b = budgetOf(budget);
+      let d;
+      try { d = toMicro(String(daily_cap ?? fromMicro(dailyMax, 6))); } catch { throw new Error(`daily_cap "${daily_cap}" is not an amount.`); }
+      if (d > dailyMax) throw new Error(`daily_cap ${daily_cap} USDG is above this server's cap of ${fromMicro(dailyMax, 6)} USDG per schedule per day (schedules keep running after this client exits). Ask the user to raise --max-daily, or use a smaller daily_cap.`);
+      if (d < toMicro(b)) throw new Error(`daily_cap must be at least the budget per run (${b} USDG).`);
+      daily_cap = fromMicro(d, 6);
       const x = await c.schedule({ cmd: String(command), worker, name, every: every_minutes, until, budget: b, cap: String(daily_cap) });
-      return ok(`Scheduled "${x.name}" (${x.id}): ${x.worker}, every ${x.every} min${x.until ? " until " + x.until : ""}, ${x.budget} USDG per run, cap ${x.cap} USDG per day. First run within a few seconds.`, x);
+      return ok(`Scheduled "${x.name}" (${x.id}): ${x.worker}, every ${x.every} min${x.until ? " until " + x.until : ""}, ${x.budget} USDG per run, cap ${x.cap} USDG per day. First run within a few seconds. It keeps running on the node after this client exits; stop it with orion_schedule_action.`, x);
     } catch (e) { return fail(e.message); }
   }
   async function schedules() {
@@ -345,7 +371,9 @@ export function tools({ url = process.env.ORION_CLOUD || DEFAULT_CLOUD, dir, max
     try { const x = await c.scheduleAction(String(id), String(action)); return ok(x.deleted ? `Deleted ${id}.` : `${x.name} is now ${x.state}.`, x); }
     catch (e) { return fail(e.message); }
   }
-  return { url: c.url, account: c.account, closeAll, call: { orion_schedule: schedule, orion_schedules: schedules, orion_schedule_action: scheduleAction, orion_run: run, orion_session_open: sessionOpen, orion_exec: exec, orion_session_close: sessionClose, orion_account: account, orion_quote: priceIt, orion_verify: verify, orion_receipts: list } };
+  let nodeInfo = null;
+  const node = () => (nodeInfo ??= c.node().catch(() => { nodeInfo = null; return null; }));
+  return { url: c.url, account: c.account, closeAll, node, call: { orion_schedule: schedule, orion_schedules: schedules, orion_schedule_action: scheduleAction, orion_run: run, orion_session_open: sessionOpen, orion_exec: exec, orion_session_close: sessionClose, orion_account: account, orion_quote: priceIt, orion_verify: verify, orion_receipts: list } };
 }
 
 /** Serves the tools over stdio until stdin closes. */
@@ -364,7 +392,10 @@ export function serve(opts = {}, { input = process.stdin, output = process.stdou
     if (id === undefined) return; // notifications (initialized, cancelled) need no answer
     if (method === "initialize") {
       const v = PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS[0];
-      return reply(id, { protocolVersion: v, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "orion", title: "Orion", version: pkg.version }, instructions: INSTRUCTIONS });
+      // the idle timeout in the instructions is the node's real one when it answers quickly
+      const info = Promise.race([t.node(), new Promise((r) => setTimeout(r, 1500, null).unref?.())]);
+      info.then((n) => reply(id, { protocolVersion: v, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "orion", title: "Orion", version: pkg.version }, instructions: instructions(n?.idleSeconds) }));
+      return;
     }
     if (method === "ping") return reply(id, {});
     if (method === "tools/list") return reply(id, { tools: TOOLS });

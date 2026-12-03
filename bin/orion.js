@@ -26,7 +26,8 @@ ${bold("Usage")}
   orion receipts [--json]
   orion verify <receipt.json | session id | receipt URL>
   orion whoami
-  orion mcp [--cloud url] [--max-budget 0.10]   ${dim("# MCP server: agents rent the sandbox themselves")}
+  orion mcp [--cloud url] [--max-budget 0.10] [--max-daily 0.10] [--allow-path dir,dir] [--allow-dotfiles]
+                                               ${dim("# MCP server: agents rent the sandbox themselves")}
   orion mcp setup                              ${dim("# print the config for Claude Code, Claude Desktop, Cursor")}
 
 ${bold("Examples")}
@@ -49,7 +50,7 @@ function flags(argv) {
     if (a === "--") { rest.push(...argv.slice(i + 1)); f["--"] = true; break; }
     if (a.startsWith("--")) {
       const [k, v] = a.slice(2).split("=");
-      if (["json", "help", "version", "local"].includes(k)) f[k] = true;
+      if (["json", "help", "version", "local", "allow-dotfiles"].includes(k)) f[k] = true;
       else if (k === "cloud" && v === undefined && (i + 1 >= argv.length || argv[i + 1].startsWith("--"))) f[k] = process.env.ORION_CLOUD || DEFAULT_CLOUD; // bare --cloud: your ORION_CLOUD, else the public node
       else f[k] = v ?? argv[++i];
     } else rest.push(a);
@@ -104,7 +105,7 @@ async function runCloud(f, cmd, url) {
   const worker = f.worker || "shell";
   let s;
   try {
-    s = await c.open({ worker, budget: f.budget ?? "0.24", onTick: (t) => { line = `${warm("⧗")} metering  ${String(t.seconds).padStart(4)}s  ${bar(t.seconds, t.max)}  ${t.cost}`; draw(); } });
+    s = await c.open({ worker, budget: f.budget ?? "0.24", source: "cli", onTick: (t) => { line = `${warm("⧗")} metering  ${String(t.seconds).padStart(4)}s  ${bar(t.seconds, t.max)}  ${t.cost}`; draw(); } });
   } catch (e) {
     err(red("✗"), e.message);
     if (e.status === 402) err(dim(`  fund your account first: orion account --cloud ${c.url}`));
@@ -225,17 +226,20 @@ async function main() {
   if (cmd === "mcp") {
     const url = f.cloud ?? process.env.ORION_CLOUD ?? DEFAULT_CLOUD;
     const max = f["max-budget"] ?? process.env.ORION_MAX_BUDGET ?? "0.10";
+    const daily = f["max-daily"] ?? process.env.ORION_MAX_DAILY ?? max;
+    const allowPaths = [...(f["allow-path"] ? String(f["allow-path"]).split(",") : []), ...(process.env.ORION_MCP_ALLOW_PATHS || "").split(",")].filter(Boolean);
+    const allowDotfiles = !!f["allow-dotfiles"] || process.env.ORION_MCP_ALLOW_DOTFILES === "1";
     if (rest[0] === "setup") {
-      const args = ["-y", "orion-compute", "mcp", ...(f["max-budget"] ? ["--max-budget", max] : [])];
+      const args = ["-y", "orion-compute", "mcp", ...(f["max-budget"] ? ["--max-budget", max] : []), ...(f["max-daily"] ? ["--max-daily", daily] : [])];
       console.log(`${bold("Claude Code")}\n  claude mcp add orion -- npx ${args.join(" ")}\n`);
       console.log(`${bold("Claude Desktop")} ${dim("(claude_desktop_config.json)")} · ${bold("Cursor")} ${dim("(.cursor/mcp.json)")}`);
       console.log(JSON.stringify({ mcpServers: { orion: { command: "npx", args } } }, null, 2));
-      console.log(`\n${dim(`account ${whoami().id} · node ${url} · cap ${max} USDG per run`)}`);
+      console.log(`\n${dim(`account ${whoami().id} · node ${url} · cap ${max} USDG per run · schedules up to ${daily} USDG/day`)}`);
       return 0;
     }
     const { serve } = await import("../src/mcp.js");
     if (process.stdin.isTTY) err(`${ok("✓")} orion MCP server on stdio · node ${url} · cap ${max} USDG per run\n  ${dim("this is meant to be started by an MCP client. To add it: orion mcp setup")}`);
-    await serve({ url, maxBudget: max });
+    await serve({ url, maxBudget: max, maxDaily: daily, allowPaths, allowDotfiles });
     return 0;
   }
 

@@ -2,7 +2,10 @@
 //   cd contracts && DEPLOYER_KEY=… SETTLER=<settler address> TREASURY=0x… BUYBACK=0x… [ADMIN=0x…] [BPS=3000] [CAP=5] \
 //     npx hardhat run scripts/deploy.js --network robinhood
 // SETTLER is the settler's address (site-data/settler.addr on the server). ADMIN defaults to the deployer.
-// The admin can change the treasury/buyback wallets and propose a new node (2-day delay); nobody can withdraw user balances.
+// The admin can propose new treasury/buyback wallets (proposeWallets/acceptWallets) and a new node (proposeNode/acceptNode);
+// both take effect only after a 2-day delay. Nobody can withdraw user balances.
+// Constructor arguments are unchanged; after changing the contract, regenerate site/vault-artifact.json (abi + bytecode)
+// so the owner panel deploys the same bytecode the server checks in saveVault.
 const { ethers } = require("hardhat");
 async function main() {
   const [me] = await ethers.getSigners();

@@ -4,6 +4,7 @@
     <li><b>Run from your terminal.</b>
      <pre><button class="cp" data-copy="npx orion-compute run --cloud -- echo hello"><svg class="i"><use href="#i-copy"/></svg>Copy</button><span class="k">$</span> npx orion-compute run --cloud -- echo hello</pre></li>
     <li><b>Fund your account.</b> <code>npx orion-compute account --cloud</code> prints your account id. Deposit USDG for it in the <a href="#console">console</a> (Robinhood Chain). You can refund the unused balance yourself.</li>
+    <li><b>Read the code.</b> Everything (node, scheduler, CLI, MCP, the OrionVault contract and its tests) is open source on <a href="__GITHUB__" target="_blank" rel="noopener">GitHub</a>.</li>
     <li><b>Check any receipt.</b> Paste it into <a href="#scan">/scan</a> or run <code>npx orion-compute verify &lt;session id&gt;</code>.</li>
    </ol>
   </section>
@@ -34,7 +35,8 @@
    <div class="scroll"><table class="dt"><tbody>
     <tr><td>Network</td><td>None. Pass data in with the call or as files.</td></tr>
     <tr><td>System</td><td>System folders are read-only and the host's files are not visible. <code>/work</code> and <code>/tmp</code> are writable and wiped when the session closes.</td></tr>
-    <tr><td>Memory, processes</td><td>Capped per session</td></tr>
+    <tr><td>Disk, memory, CPU, processes</td><td>Capped per session</td></tr>
+    <tr><td>System calls</td><td>Filtered with seccomp to what ordinary programs need</td></tr>
     <tr><td>Time</td><td>Your budget: the session stops the second it runs out. Idle sessions close on their own.</td></tr>
     <tr><td>Billing</td><td>Per started second at the node rate (see <a href="#home">estimator</a>). Unused budget is refunded to you.</td></tr>
    </tbody></table></div>
@@ -44,7 +46,7 @@
    <div class="scroll"><table class="dt stack"><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody>
     <tr><td><code>session</code></td><td>Session id (0x + 64 hex)</td></tr><tr><td><code>account</code></td><td>The paying ORION account</td></tr><tr><td><code>worker</code></td><td>shell, python or node</td></tr>
     <tr><td><code>opened</code> · <code>closed</code> · <code>seconds</code></td><td>When it ran and the seconds billed</td></tr><tr><td><code>rate</code> · <code>budget</code> · <code>paid</code> · <code>refund</code></td><td>The money, in USDG</td></tr>
-    <tr><td><code>execs</code> · <code>output</code></td><td>Commands with exit codes, and sha256 of all output</td></tr><tr><td><code>node</code> · <code>sig</code></td><td>Node id and public key, and the base64 ed25519 signature</td></tr>
+    <tr><td><code>execs</code></td><td>One entry per command: <code>{sha256, code, signal}</code>, the sha256 of the command (never its text), its exit code and the signal that stopped it, if any</td></tr><tr><td><code>output</code></td><td>The sha256 of all output</td></tr><tr><td><code>node</code> · <code>sig</code></td><td>Node id and public key, and the base64 ed25519 signature</td></tr>
    </tbody></table></div>
    <h4>Verify it yourself</h4>
    <pre><span class="c">// browsers and Node 20+</span>
@@ -55,12 +57,15 @@ const ok  = await crypto.subtle.verify('Ed25519', key, b64(sig), new TextEncoder
   </section>
 
   <section class="dsec" id="d-vault" data-t="Vault"><h3>Vault</h3>
-   <ul class="dl"><li>USDG deposits are kept per ORION account on Robinhood Chain. The first wallet that funds an account is its payer.</li><li>The node can only <b>settle</b> compute that ran, never more than the balance, and at most the daily cap per account.</li><li>There is no owner withdraw function. Settlements split on the spot to the treasury and the buyback wallet.</li><li>The payer refunds the unused balance: request, wait 10 minutes (so the last seconds already run can settle), complete.</li><li>A new node address only takes effect 2 days after it is proposed.</li></ul>
+   <ul class="dl"><li>USDG deposits are kept per ORION account on Robinhood Chain. Any wallet can fund an account, and each wallet keeps its own refund right.</li><li>The node can only <b>settle</b> compute that ran, never more than the balance, and at most 5 USDG per account per day.</li><li>There is no owner withdraw function: the owner can't take your deposit. Settlements split on the spot to the treasury and the buyback wallet.</li><li>Each depositing wallet can refund up to what it deposited, from the unused balance: request, wait 10 minutes (so the last seconds already run can settle), complete.</li><li>A new node address, treasury or buyback wallet only takes effect 2 days after it is proposed (<code>proposeNode</code>, <code>proposeWallets</code>, then accept), so you can see it coming and refund first.</li></ul>
    <pre><span class="c">// OrionVault (Solidity 0.8.24, source on GitHub)</span>
 function deposit(bytes20 account, uint256 amount) external;
-function requestRefund(bytes20 account, uint256 amount) external;   <span class="c">// payer only</span>
-function refund(bytes20 account) external;                          <span class="c">// payer only, after 10 min</span>
+function requestRefund(bytes20 account, uint256 amount) external;   <span class="c">// this wallet, up to its own deposits</span>
+function refund(bytes20 account) external;                          <span class="c">// this wallet, after 10 min</span>
 function settle(bytes20 account, uint256 amount, bytes32 usage) external; <span class="c">// node only, capped per day</span>
+function depositors(bytes20 account, address wallet) external view returns (uint128 credit, uint64 refundAt, uint128 refundAmount);
+function proposeWallets(address treasury, address buyback) external;  <span class="c">// admin, takes effect after 2 days</span>
+function acceptWallets() external;
 function accounts(bytes20) external view returns (uint128 balance, address payer, uint64 refundAt, uint128 refundAmount, uint64 day, uint128 settledToday);</pre>
   </section>
 

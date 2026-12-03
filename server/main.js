@@ -92,17 +92,27 @@ const app = createApp({
 });
 const rec = await app.recover();
 if (rec.swept || rec.refunded) console.log(`recovered: removed ${rec.swept} stray sandboxes, refunded ${rec.refunded} interrupted sessions`);
-let watcher = null;
+let watcher = null, refundSweep = null;
 if (deposit) {
+  // one ledger, one vault: balances credited from an old vault must never become spendable against a new one
+  try { ledger.bindVault(deposit.vault); }
+  catch (e) { console.error(`refusing to start: ${e.message}. Let the old vault's balances settle/refund first, or use a fresh ORION_DATA.`); process.exit(1); }
+  const stamp = (s) => console.log(new Date().toISOString(), s);
+  // a refund was requested: close the account's open sessions now (charging the seconds they used) so the settler,
+  // woken through the ledger, charges them on chain before the refund can execute (REFUND_DELAY)
+  const closeAccount = (account) => Promise.resolve().then(() => app.closeAccount?.(account)).catch((e) => stamp(`close sessions of ${account.slice(0, 10)}: ${e.message}`));
   watcher = watchDeposits({ ledger, rpc: env.ORION_CHAIN_RPC, vault: deposit.vault, from: Number(env.ORION_VAULT_FROM || 0),
-    confirmations: deposit.confirmations, log: (s) => console.log(new Date().toISOString(), s) }).start();
+    confirmations: deposit.confirmations, onRefundRequest: (account) => closeAccount(account), log: stamp }).start();
+  // safety net: a session still open on an account with a refund pending is closed too
+  refundSweep = setInterval(() => { for (const a of ledger.frozenWithOpenSessions()) closeAccount(a); }, 30_000);
+  refundSweep.unref?.();
   console.log(`watching deposits on chain ${deposit.chainId} vault ${deposit.vault}`);
 }
 app.server.listen(port, host, () => console.log(`orion node ${key.id} · ${kind} runner · ${env.ORION_PRIVATE === "1" ? "private" : "public"} · http://${host}:${port}`));
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, async () => {
   console.log("shutting down, closing open sessions");
   app.server.close();
-  watcher?.stop();
+  watcher?.stop(); clearInterval(refundSweep);
   await app.shutdown();
   ledger.close();
   process.exit(0);

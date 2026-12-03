@@ -1,6 +1,7 @@
 // Watches an OrionVault on chain, once per event, after N confirmations:
 //   Deposit          credits the account's vault balance
-//   RefundRequested  freezes the account (no new sessions) and wakes the settler
+//   RefundRequested  freezes the account (no new sessions), wakes the settler (ledger meta settle:wake) and calls
+//                    onRefundRequest(account) so the node closes its open sessions and their charges become settleable
 //   Refund           takes the refunded amount out of the balance
 // Plain JSON-RPC (eth_blockNumber, eth_getLogs), no web3 library.
 // keccak256("Deposit(bytes20,address,uint256)"), checked against the compiled contract in contracts/test
@@ -35,7 +36,7 @@ export function watchDeposits({ ledger, rpc, vault, from = 0, confirmations = 3,
           const ok = ledger.deposit({ id, account, sender, amount, tx, block: parseInt(l.blockNumber, 16) });
           if (ok) { credited++; log(`deposit ${amount} to ${account.slice(0, 10)} tx ${tx.slice(0, 12)}`); }
         } else if (l.topics[0] === REFUND_REQ_TOPIC) {
-          if (ledger.refundRequested({ id, account, tx })) { log(`refund requested by ${account.slice(0, 10)}: account frozen, settling`); onRefundRequest(account); }
+          if (ledger.refundRequested({ id, account, tx })) { log(`refund requested by ${account.slice(0, 10)}: account frozen, settling`); Promise.resolve().then(() => onRefundRequest(account)).catch((e) => log(`closing sessions of ${account.slice(0, 10)}: ${e.message}`)); }
         } else if (l.topics[0] === REFUND_TOPIC) {
           if (ledger.refunded({ id, account, amount, tx })) log(`refund ${amount} to ${account.slice(0, 10)} tx ${tx.slice(0, 12)}`);
         }

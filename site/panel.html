@@ -69,8 +69,9 @@
 
     <div class="box" style="margin-bottom:16px">
       <h2><span class="n">4</span>USDG vault</h2>
-      <p>Deploys OrionVault on Robinhood Chain: users' USDG stays theirs (no owner withdraw, users refund themselves), the node can only settle compute that ran, capped per account per day. Settled fees split to the treasury and the buyback wallet. One transaction from your wallet, gas only.</p>
+      <p>Deploys OrionVault on Robinhood Chain: users' USDG stays theirs (no owner withdraw, users refund themselves), the node can only settle compute that ran, capped per account per day. Settled fees split to the treasury and the buyback wallet; changing those wallets (or the node) later takes a 2-day delay. One transaction from your wallet, gas only. Once live, a vault can only be replaced while it holds no user balances.</p>
       <div class="q" id="vaultBox">Checking…</div>
+      <div class="q" id="gasBox" style="margin-top:8px" hidden></div>
       <div class="row" style="margin-top:12px"><input class="in" id="vaultTreasury" placeholder="Treasury wallet (server costs share; defaults to this wallet)" spellcheck="false" autocomplete="off"></div>
       <div class="row" style="margin-top:8px"><input class="in" id="vaultBuyback" placeholder="Buyback wallet (buyback & burn share; defaults to this wallet)" spellcheck="false" autocomplete="off"><button class="btn" id="vaultGo">Deploy vault</button></div>
       <div class="msg" id="vaultMsg"></div>
@@ -128,11 +129,11 @@ $("#vaultGo").onclick = async () => {
     $("#vaultGo").disabled = true;
     const treasury = ($("#vaultTreasury").value.trim() || ME.wallet).toLowerCase(), buyback = ($("#vaultBuyback").value.trim() || ME.wallet).toLowerCase();
     if (!/^0x[0-9a-f]{40}$/.test(treasury) || !/^0x[0-9a-f]{40}$/.test(buyback)) throw new Error("Treasury and buyback must be full 0x addresses.");
-    if (ME.vault && ME.vault.vault && !confirm("A vault is already live. Deploy a new one and point the node at it?")) return;
+    if (ME.vault && ME.vault.vault && !confirm("A vault is already live. A new one is only accepted while the live vault holds no user balances (every balance settled or refunded). Deploy a new one anyway?")) return;
     const { bytecode, token, node, treasuryBps, dailyCap } = await api("/api/panel/vault-bytecode");
     const num = (n) => BigInt(n).toString(16).padStart(64, "0");
     const word = (a) => a.slice(2).toLowerCase().padStart(64, "0");
-    const hash = await sendTx({ data: bytecode + word(token) + word(ME.wallet.toLowerCase()) + word(node) + word(treasury) + word(buyback) + num(treasuryBps) + num(dailyCap), gas: "0x" + (2200000).toString(16) }, "#vaultMsg");
+    const hash = await sendTx({ data: bytecode + word(token) + word(ME.wallet.toLowerCase()) + word(node) + word(treasury) + word(buyback) + num(treasuryBps) + num(dailyCap) }, "#vaultMsg");   // the wallet estimates the gas
     say("#vaultMsg", "Deployed. Checking it on chain and connecting the node…");
     const v = await api("/api/panel/vault", { hash });
     ME.vault = v; showVault();
@@ -176,6 +177,9 @@ function showVault() {
     $("#vaultBox").innerHTML = `Live: <b>${esc(v.vault)}</b><br>admin ${esc(v.admin)} · node ${esc(v.node)}<br>treasury ${esc(v.treasury)} (${esc(v.treasuryBps / 100)}%) · buyback ${esc(v.buyback)} · cap ${esc(v.dailyCap)} USDG/account/day · block ${esc(v.block)} · <a href="https://robinhoodchain.blockscout.com/address/${esc(v.vault)}" target="_blank" rel="noopener">explorer</a>`;
     $("#vaultGo").textContent = "Deploy another vault"; $("#vaultTreasury").hidden = true; $("#vaultBuyback").hidden = true;
   } else $("#vaultBox").textContent = "Not deployed yet. Until it is, new accounts can still use the free trial seconds.";
+  const g = ME && ME.settler;
+  $("#gasBox").hidden = !g;
+  if (g) { $("#gasBox").innerHTML = `Settler ${esc(g.address)} · gas ${g.eth == null ? "unknown (chain did not answer)" : esc(Number(g.eth).toFixed(5)) + " ETH"}${g.low ? ' · <b style="color:#ff8a80">LOW: top it up or settlements stop</b>' : ""}`; }
 }
 async function refresh() {
   showVault();
