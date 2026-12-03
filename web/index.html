@@ -509,7 +509,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
  <div class="links" id="links"><span class="pill" id="pill"></span>
   <a href="#home">Home</a><a href="#console">Console</a><a href="#scan">Scan</a><a href="#burns">Burns</a><a href="#play">Play</a><a href="#docs">Docs</a><a href="/proof">Proof</a>
  </div>
- 
+ <a class="soc" href="__GITHUB__" target="_blank" rel="noopener" aria-label="ORION on GitHub" title="GitHub"><svg class="i"><use href="#i-gh"/></svg></a>
  <button id="mbtn" class="mbtn" aria-label="Menu" aria-expanded="false" aria-controls="links"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
  <button id="wbtn" class="pri"><svg class="i"><use href="#i-wallet"/></svg><span>Connect</span></button>
 </div></nav>
@@ -526,6 +526,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
    <div class="row in">
     <a class="btn pri" href="#play"><svg class="i"><use href="#i-play"/></svg>Start free<svg class="i ar"><use href="#i-arrow"/></svg></a>
     <a class="btn" href="#docs">Read the docs</a>
+    <a class="btn" href="__GITHUB__" target="_blank" rel="noopener"><svg class="i"><use href="#i-gh"/></svg>GitHub</a>
    </div>
    <div class="hmeta in">
     <div class="cmd" aria-label="Install command"><span>$</span>npx orion-compute<em class="soon">available at launch</em></div>
@@ -660,7 +661,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
  <div class="rule"></div>
 
  <section class="band" data-sec="Contracts"><div class="wrap">
-  <div class="head"><h2 class="wr">Every address is public.</h2><span class="row"><span class="soon-l">Vault source opens at launch</span><a class="btn" href="#burns"><svg class="i"><use href="#i-flame"/></svg>Burn log<svg class="i ar"><use href="#i-arrow"/></svg></a></span></div>
+  <div class="head"><h2 class="wr">Every address is public.</h2><span class="row"><a class="btn" href="__GITHUB__/blob/main/contracts/contracts/OrionVault.sol" target="_blank" rel="noopener"><svg class="i"><use href="#i-gh"/></svg>Vault source</a><a class="btn" href="#burns"><svg class="i"><use href="#i-flame"/></svg>Burn log<svg class="i ar"><use href="#i-arrow"/></svg></a></span></div>
   <div class="win rv"><div class="wb"><span class="t">Contracts</span></div><div id="addrs"></div></div>
   <p class="note" style="margin-top:18px">$ORION is a utility token for access to ORION compute. It is not an investment and carries no promise of return. Vault funds stay yours: the contract has no owner withdraw path for user balances.</p>
  </div></section>
@@ -785,7 +786,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
     <li><b>Run from your terminal.</b> <span class="mute">The <code>orion-compute</code> package goes on npm at launch.</span>
      <pre><span class="k">$</span> npx orion-compute run --cloud -- echo hello<span class="cp soon">available at launch</span></pre></li>
     <li><b>Fund your account.</b> <code>npx orion-compute account --cloud</code> prints your account id. Deposit USDG for it in the <a href="#console">console</a> (Robinhood Chain). You can refund the unused balance yourself.</li>
-    <li><b>Read the code.</b> The source (node, scheduler, CLI, MCP, the OrionVault contract and its tests) opens on GitHub at launch.</li>
+    <li><b>Read the code.</b> Everything (node, scheduler, CLI, MCP, the OrionVault contract and its tests) is open source on <a href="__GITHUB__" target="_blank" rel="noopener">GitHub</a>.</li>
     <li><b>Check any receipt.</b> Paste it into <a href="#scan">/scan</a> or run <code>npx orion-compute verify &lt;session id&gt;</code>.</li>
    </ol>
   </section>
@@ -839,7 +840,7 @@ const ok  = await crypto.subtle.verify('Ed25519', key, b64(sig), new TextEncoder
 
   <section class="dsec" id="d-vault" data-t="Vault"><h3>Vault</h3>
    <ul class="dl"><li>USDG deposits are kept per ORION account on Robinhood Chain. Any wallet can fund an account, and each wallet keeps its own refund right.</li><li>The node can only <b>settle</b> compute that ran, never more than the balance, and at most 5 USDG per account per day.</li><li>There is no owner withdraw function: the owner can't take your deposit. Settlements split on the spot to the treasury and the buyback wallet.</li><li>Each depositing wallet can refund up to what it deposited, from the unused balance: request, wait 10 minutes (so the last seconds already run can settle), complete.</li><li>A new node address, treasury or buyback wallet only takes effect 2 days after it is proposed (<code>proposeNode</code>, <code>proposeWallets</code>, then accept), so you can see it coming and refund first.</li></ul>
-   <pre><span class="c">// OrionVault (Solidity 0.8.24, source opens at launch)</span>
+   <pre><span class="c">// OrionVault (Solidity 0.8.24, source on GitHub)</span>
 function deposit(bytes20 account, uint256 amount) external;
 function requestRefund(bytes20 account, uint256 amount) external;   <span class="c">// this wallet, up to its own deposits</span>
 function refund(bytes20 account) external;                          <span class="c">// this wallet, after 10 min</span>
@@ -869,7 +870,7 @@ function accounts(bytes20) external view returns (uint128 balance, address payer
   <div><a class="brand" href="#home" style="padding:0;margin-bottom:12px"><img data-logo alt="">ORION</a><p class="mute" style="max-width:22em">Sandboxed, per-second compute for AI agents, settled in USDG on Robinhood Chain.</p></div>
   <div><h4>Product</h4><a href="#play">Playground</a><a href="#console">Console</a><a href="#home">Pricing estimator</a></div>
   <div><h4>Transparency</h4><a href="/proof">Proof: every claim, checked live</a><a href="#scan">Verify a receipt</a><a href="#burns">Burn log</a><a href="#docs" data-vault-link>Vault contract</a></div>
-  <div><h4>Developers</h4><a href="#docs">Documentation</a><span class="mute">npm · at launch</span><span class="mute">GitHub · at launch</span>__XLINK__</div>
+  <div><h4>Developers</h4><a href="#docs">Documentation</a><span class="mute">npm · at launch</span><a href="__GITHUB__" target="_blank" rel="noopener">GitHub</a>__XLINK__</div>
  </div>
  <div class="wm chr">ORION</div>
  <span>© 2026 ORION. $ORION is a utility token for access to ORION compute, not an investment.</span>
@@ -877,7 +878,7 @@ function accounts(bytes20) external view returns (uint128 balance, address payer
 
 <script type="module">
 import { getWallet, pickAccount, forgetWallet } from "/wallet.js";
-const NPM_LIVE=false,GH_LIVE=false;
+const NPM_LIVE=false,GH_LIVE=true;
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const RM=matchMedia('(prefers-reduced-motion: reduce)').matches,FINE=matchMedia('(pointer:fine)').matches;

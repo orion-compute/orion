@@ -47,6 +47,11 @@ export function createProof({ nodeUrl, site, vaultInfo, tokenConfig, holderConfi
   }
 
   function claims(f) {
+    const SRC = { 0: ["server/app.js", "server/main.js"], 1: ["server/runner.js", "server/seccomp.js"], 2: ["server/runner.js", "server/cgroup.js"], 3: ["server/ledger.js"], 4: ["src/receipt.js"], 5: ["server/app.js"], 6: ["server/app.js"], 7: ["server/app.js"], 8: ["contracts/contracts/OrionVault.sol", "contracts/test/vault.test.js"], 9: ["site/extras.mjs"], 10: ["site/token.mjs"] };
+    const withSrc = (list) => f.github.public ? list.map((c, i) => ({ ...c, links: [...c.links, ...(SRC[i] || []).map((p) => [f.github.url + "/blob/main/" + p, "source: " + p])] })) : list;
+    return withSrc(claimList(f));
+  }
+  function claimList(f) {
     const n = f.node, lim = n?.limits || {}, st = f.stats || {}, rc = f.receipts, okSig = rc.filter((r) => r.sigOk).length;
     const L = (live) => (live ? "live" : "launch");
     return [
