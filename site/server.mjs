@@ -237,7 +237,18 @@ const server = http.createServer(async (req, res) => {
       if (k === "POST /api/panel/record") return send(res, 200, await token.recordBurn(b.hash));
       if (k === "GET /api/panel/vault-bytecode") {
         if (!SETTLER) return send(res, 503, { error: "The settler address is not set up on the server yet (settler.addr)." });
-        return send(res, 200, { bytecode: ART.bytecode, token: USDG, node: SETTLER, treasuryBps: VAULT_BPS, dailyCap: ethers.parseUnits(VAULT_CAP, 6).toString(), dailyCapUsd: VAULT_CAP });
+        const dailyCap = ethers.parseUnits(VAULT_CAP, 6).toString();
+        // some wallets (OKX on Robinhood Chain) fail their own gas estimate for a contract creation: estimate here, +25%
+        let gas = null;
+        try {
+          const tr = (url.searchParams.get("treasury") || w).toLowerCase(), bb = (url.searchParams.get("buyback") || w).toLowerCase();
+          if (/^0x[0-9a-f]{40}$/.test(tr) && /^0x[0-9a-f]{40}$/.test(bb)) {
+            const data = new ethers.ContractFactory(ART.abi, ART.bytecode).interface.encodeDeploy([USDG, w, SETTLER, tr, bb, VAULT_BPS, dailyCap]);
+            const est = await token.provider.estimateGas({ from: w, data: ART.bytecode + data.slice(2) });
+            gas = "0x" + (est * 125n / 100n).toString(16);
+          }
+        } catch (e) { console.error("vault gas estimate:", e.shortMessage || e.message); }
+        return send(res, 200, { bytecode: ART.bytecode, token: USDG, node: SETTLER, treasuryBps: VAULT_BPS, dailyCap, dailyCapUsd: VAULT_CAP, gas });
       }
       if (k === "POST /api/panel/vault") return send(res, 200, await saveVault(b.hash));
       return send(res, 404, { error: "Not found." });

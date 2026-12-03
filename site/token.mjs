@@ -165,7 +165,10 @@ export function createToken({ dataDir, rpc = process.env.RPC_URL || "https://rpc
     if (!isAddr(wallet)) throw bad("Connect a wallet first.");
     const bal = await again(() => new ethers.Contract(ca, ERC20, provider).balanceOf(wallet));
     if (!bal) throw bad(`This wallet holds no $${symbol}.`);
-    return { symbol, amount: ethers.formatUnits(bal, 18), tx: { to: ca, value: "0x0", data: ERC20_IF.encodeFunctionData("transfer", [DEAD, bal]) } };
+    const data = ERC20_IF.encodeFunctionData("transfer", [DEAD, bal]);
+    // gas from the server (+30%): some wallets fail their own estimate on Robinhood Chain
+    let gas; try { gas = "0x" + (((await provider.estimateGas({ from: wallet, to: ca, data })) * 13n) / 10n).toString(16); } catch {}
+    return { symbol, amount: ethers.formatUnits(bal, 18), tx: { to: ca, value: "0x0", data, ...(gas ? { gas } : {}) } };
   }
 
   // ---------- burn log ----------

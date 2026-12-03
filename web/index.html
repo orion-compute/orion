@@ -509,7 +509,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
  <div class="links" id="links"><span class="pill" id="pill"></span>
   <a href="#home">Home</a><a href="#console">Console</a><a href="#scan">Scan</a><a href="#burns">Burns</a><a href="#play">Play</a><a href="#docs">Docs</a><a href="/proof">Proof</a>
  </div>
- <a class="soc" href="__GITHUB__" target="_blank" rel="noopener" aria-label="ORION on GitHub" title="GitHub"><svg class="i"><use href="#i-gh"/></svg></a>
+ <a class="soc" href="__GITHUB__" target="_blank" rel="noopener" aria-label="ORION on GitHub" title="GitHub"><svg class="i"><use href="#i-gh"/></svg></a><a class="soc" href="https://www.npmjs.com/package/orion-compute" target="_blank" rel="noopener" aria-label="orion-compute on npm" title="npm"><svg class="i"><use href="#i-pkg"/></svg></a>
  <button id="mbtn" class="mbtn" aria-label="Menu" aria-expanded="false" aria-controls="links"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
  <button id="wbtn" class="pri"><svg class="i"><use href="#i-wallet"/></svg><span>Connect</span></button>
 </div></nav>
@@ -529,7 +529,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
     <a class="btn" href="__GITHUB__" target="_blank" rel="noopener"><svg class="i"><use href="#i-gh"/></svg>GitHub</a>
    </div>
    <div class="hmeta in">
-    <div class="cmd" aria-label="Install command"><span>$</span>npx orion-compute<em class="soon">available at launch</em></div>
+    <div class="cmd" aria-label="Install command"><span>$</span>npx orion-compute<button data-copy="npx orion-compute" aria-label="Copy command"><svg class="i"><use href="#i-copy"/></svg>Copy</button></div>
     <div class="ticker" aria-live="off"><span class="tkl"><span class="dot"></span>Latest receipt</span><span class="tv" id="tv">signing…</span></div>
    </div>
   </div>
@@ -682,7 +682,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
    <div class="lw" style="width:92px"><img data-logo alt="ORION mark"><i class="lshine"></i><svg class="ltrace" viewBox="0 0 416 520" aria-hidden="true"><ellipse class="lt-comet" pathLength="720" cx="215" cy="254" rx="133" ry="92.6" transform="rotate(20.5 215 254)"/></svg><i class="lg lg1"></i><i class="lg lg2"></i><i class="lg lg3"></i></div>
    <h2 style="position:relative">Give your agent a sealed place to run.</h2>
    <p class="mute" style="position:relative;max-width:34em">Start on free trial seconds in the browser, then move to the CLI or MCP when you are ready.</p>
-   <div class="row" style="justify-content:center;position:relative"><a class="btn pri" href="#play">Start free<svg class="i ar"><use href="#i-arrow"/></svg></a><a class="btn" href="#docs">Read the docs</a></div>
+   <div class="row" style="justify-content:center;position:relative"><a class="btn pri" href="#play">Start free<svg class="i ar"><use href="#i-arrow"/></svg></a><button data-copy="npx orion-compute" class="btn"><svg class="i"><use href="#i-copy"/></svg>npx orion-compute</button></div>
   </div>
  </div></section>
 </main>
@@ -723,7 +723,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
  <div class="win in"><div class="wb"><span class="t">Receipts</span><span class="tag live ice"><span class="dot"></span>live</span></div><div class="wbody">
   <div class="scroll"><table class="stack"><thead><tr><th>Session</th><th>Source</th><th class="n">Seconds</th><th class="n">Paid</th><th>Status</th><th>Closed</th><th></th><th></th></tr></thead><tbody id="r-body"></tbody></table></div>
  </div></div>
- <p class="note" style="margin-top:14px">Your account is an ed25519 key kept in this browser (the same scheme as the CLI). The CLI (<code>npx orion-compute whoami</code>, available at launch) uses the same key format, so you can keep one account everywhere.</p>
+ <p class="note" style="margin-top:14px">Your account is an ed25519 key kept in this browser (the same scheme as the CLI). Back it up from the CLI side with <code>npx orion-compute whoami</code> if you want one account everywhere.</p>
 </div></section></main>
 
 <!-- ============ SCAN ============ -->
@@ -737,7 +737,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
   </div></div>
   <div class="win"><div class="wb"><span class="t">Result</span></div><div class="wbody">
    <div class="slip" id="sc-out"><p class="mute">No receipt checked yet.</p></div>
-   <dl class="kv"><dt>Algorithm</dt><dd style="white-space:normal">ed25519 over canonical JSON (keys sorted)</dd><dt>Offline</dt><dd style="white-space:normal">npx orion-compute verify &lt;id&gt; <span class="mute">(CLI available at launch)</span></dd></dl>
+   <dl class="kv"><dt>Algorithm</dt><dd style="white-space:normal">ed25519 over canonical JSON (keys sorted)</dd><dt>Offline</dt><dd style="white-space:normal">npx orion-compute verify &lt;id&gt;</dd></dl>
   </div></div>
  </div>
 </div></section></main>
@@ -783,8 +783,8 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
   <section class="dsec" id="d-quick" data-t="Quickstart"><h3>Quickstart</h3>
    <ol class="dsteps">
     <li><b>Try it without installing.</b> Open <a href="#play">/play</a> and run a preset. New accounts get free trial seconds, and you get a signed receipt at the end.</li>
-    <li><b>Run from your terminal.</b> <span class="mute">The <code>orion-compute</code> package goes on npm at launch.</span>
-     <pre><span class="k">$</span> npx orion-compute run --cloud -- echo hello<span class="cp soon">available at launch</span></pre></li>
+    <li><b>Run from your terminal.</b>
+     <pre><button class="cp" data-copy="npx orion-compute run --cloud -- echo hello"><svg class="i"><use href="#i-copy"/></svg>Copy</button><span class="k">$</span> npx orion-compute run --cloud -- echo hello</pre></li>
     <li><b>Fund your account.</b> <code>npx orion-compute account --cloud</code> prints your account id. Deposit USDG for it in the <a href="#console">console</a> (Robinhood Chain). You can refund the unused balance yourself.</li>
     <li><b>Read the code.</b> Everything (node, scheduler, CLI, MCP, the OrionVault contract and its tests) is open source on <a href="__GITHUB__" target="_blank" rel="noopener">GitHub</a>.</li>
     <li><b>Check any receipt.</b> Paste it into <a href="#scan">/scan</a> or run <code>npx orion-compute verify &lt;session id&gt;</code>.</li>
@@ -803,7 +803,7 @@ footer .wm{font:400 clamp(44px,11vw,150px)/1 var(--mark);letter-spacing:.02em;wi
   </section>
 
   <section class="dsec" id="d-mcp" data-t="MCP server"><h3>MCP server</h3><p>Give any MCP client (Claude Code, Claude Desktop, Cursor) a sealed computer. <code>--max-budget</code> caps what one call may spend.</p>
-   <pre><span class="k">$</span> claude mcp add orion -- npx -y orion-compute mcp<span class="cp soon">available at launch</span></pre>
+   <pre><button class="cp" data-copy="claude mcp add orion -- npx -y orion-compute mcp"><svg class="i"><use href="#i-copy"/></svg>Copy</button><span class="k">$</span> claude mcp add orion -- npx -y orion-compute mcp</pre>
    <div class="scroll"><table class="dt stack"><thead><tr><th>Tool</th><th>What it does</th></tr></thead><tbody>
     <tr><td><code>orion_run</code></td><td>Code or a command, optional input and output files, one receipt.</td></tr>
     <tr><td><code>orion_session_open</code> · <code>orion_exec</code> · <code>orion_session_close</code></td><td>Multi-step work; files in <code>/work</code> persist between calls.</td></tr>
@@ -870,7 +870,7 @@ function accounts(bytes20) external view returns (uint128 balance, address payer
   <div><a class="brand" href="#home" style="padding:0;margin-bottom:12px"><img data-logo alt="">ORION</a><p class="mute" style="max-width:22em">Sandboxed, per-second compute for AI agents, settled in USDG on Robinhood Chain.</p></div>
   <div><h4>Product</h4><a href="#play">Playground</a><a href="#console">Console</a><a href="#home">Pricing estimator</a></div>
   <div><h4>Transparency</h4><a href="/proof">Proof: every claim, checked live</a><a href="#scan">Verify a receipt</a><a href="#burns">Burn log</a><a href="#docs" data-vault-link>Vault contract</a></div>
-  <div><h4>Developers</h4><a href="#docs">Documentation</a><span class="mute">npm · at launch</span><a href="__GITHUB__" target="_blank" rel="noopener">GitHub</a>__XLINK__</div>
+  <div><h4>Developers</h4><a href="#docs">Documentation</a><a href="https://www.npmjs.com/package/orion-compute" target="_blank" rel="noopener">npm · orion-compute</a><a href="__GITHUB__" target="_blank" rel="noopener">GitHub</a>__XLINK__</div>
  </div>
  <div class="wm chr">ORION</div>
  <span>© 2026 ORION. $ORION is a utility token for access to ORION compute, not an investment.</span>
@@ -878,7 +878,7 @@ function accounts(bytes20) external view returns (uint128 balance, address payer
 
 <script type="module">
 import { getWallet, pickAccount, forgetWallet } from "/wallet.js";
-const NPM_LIVE=false,GH_LIVE=true;
+const NPM_LIVE=true,GH_LIVE=true;
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const RM=matchMedia('(prefers-reduced-motion: reduce)').matches,FINE=matchMedia('(pointer:fine)').matches;
