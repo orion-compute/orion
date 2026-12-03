@@ -83,7 +83,7 @@ boot = must(boot, " for(let i=0;i<4;i++)await heroRun();setInterval(()=>{if(!doc
 }
 // pre-launch honesty + mobile menu
 const extra = `/* ---------- launch state ---------- */
-if(CFG.vault){$('#hero-vault').textContent='Then';$('#hpill-t').textContent='Live on Robinhood Chain · settled in USDG';$('#spec-vault').textContent='Owner withdraw paths for your deposit in the vault contract. The node can only charge metered usage, capped per account per day.'}
+if(CFG.vault){$('#hero-vault').textContent='Then';$('#hpill-t').textContent='Live on Robinhood Chain · settled in USDG'}
 $$('[data-cap]').forEach(e=>e.textContent=String(Number(CFG.dailyCap)||5));
 /* ---------- mobile menu ---------- */
 {const nb=$('nav.top'),mb=$('#mbtn');const set=o=>{nb.classList.toggle('open',o);mb.setAttribute('aria-expanded',String(o))};

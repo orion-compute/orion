@@ -70,6 +70,13 @@ const page = () => {
   html = html.replace("/*__CFG__*/null", JSON.stringify(cfg).split("<").join("\u003c"))
     .split("__GITHUB__").join(GITHUB).split("__XURL__").join(XH ? "https://x.com/" + XH : "#").split("__XHANDLE__").join(XH ? "@" + XH : "soon")
     .split("__XLINK__").join(XH ? `<a href="https://x.com/${XH}" target="_blank" rel="noopener">X · @${XH}</a>` : "<span class=\"mute\">X · soon</span>");
+  if (vi?.vault) {
+    const ex = "https://robinhoodchain.blockscout.com/address/" + vi.vault, sh = vi.vault.slice(0, 6) + "…" + vi.vault.slice(-4);
+    html = html.replace(">Vault opens at launch · trial runs live now<", ">Live on Robinhood Chain · settled in USDG<")
+      .replace('<span id="hero-vault">From launch</span>', '<span id="hero-vault">Then</span>')
+      .replace("Owner withdraw paths in the vault code, which deploys at launch. The node can only charge metered usage.",
+        `Owner withdraw paths for your deposit in the live vault contract <a href="${ex}?tab=contract" target="_blank" rel="noopener">${sh}</a> (verified source). The node can only charge metered usage, capped per account per day.`);
+  }
   return (pageCache = { at: key, v: html }).v;
 };
 
@@ -177,12 +184,18 @@ function proxyNode(req, res, url) {
 }
 const SITE_URL = process.env.SITE_URL || "https://orionagents.cloud";
 const proof = createProof({ nodeUrl: NODE_LOCAL.origin, site: SITE_URL, vaultInfo, tokenConfig: () => token.config(), holderConfig: () => extras.holderConfig(),
-  settler: SETTLER, github: GITHUB, npm: "orion-compute", usdg: USDG });
+  settler: SETTLER, github: GITHUB, npm: "orion-compute", usdg: USDG,
+  chain: async (addr) => {   // the live vault, read from Robinhood Chain on every proof refresh
+    const V = new ethers.Contract(addr, ["function node() view returns(address)", "function token() view returns(address)", "function admin() view returns(address)", "function totalBalance() view returns(uint256)", "function totalSettled() view returns(uint256)"], token.provider);
+    const [code, node, tk, admin, tb, ts] = await Promise.all([token.provider.getCode(addr), V.node(), V.token(), V.admin(), V.totalBalance(), V.totalSettled()]);
+    return { codeBytes: (code.length - 2) / 2, node, token: tk, admin, totalBalance: ethers.formatUnits(tb, 6), totalSettled: ethers.formatUnits(ts, 6) };
+  } });
 const LLMS = () => `# ORION
 
 > Sandboxed, per-second compute for AI agents. Every run is sealed (no network), metered by the second and returned with an ed25519-signed receipt anyone can verify. Payments in USDG on Robinhood Chain; $ORION holders get free seconds.
 
-- [Proof: every claim with live evidence](${SITE_URL}/proof)
+${vaultInfo()?.vault ? `- [OrionVault (USDG, live, verified source) ${vaultInfo().vault}](https://robinhoodchain.blockscout.com/address/${vaultInfo().vault}?tab=contract)
+` : ""}- [Proof: every claim with live evidence](${SITE_URL}/proof)
 - [Proof as JSON](${SITE_URL}/proof.json)
 - [Node info, sandbox limits](${SITE_URL}/v1/node)
 - [Live stats and latest receipts](${SITE_URL}/v1/stats)
